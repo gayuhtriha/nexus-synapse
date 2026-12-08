@@ -21,6 +21,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -28,10 +29,6 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.resume
 
-/**
- * Audit Loop 2 & 3 Verified MainLooper Voice Engine (B-05 + #49) +
- * Full-Duplex WebSocket Streaming & R2 Multimodal Client (B-04 + B-06 + P0-01).
- */
 class SynapseMainLooperVoice(
     private val context: Context,
     private val onPartialCaption: (String) -> Unit,
@@ -49,9 +46,7 @@ class SynapseMainLooperVoice(
             tts?.language = Locale("id", "ID")
             tts?.setSpeechRate(1.04f)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    mainHandler.post { onStateChanged("SPEAKING") }
-                }
+                override fun onStart(utteranceId: String?) { mainHandler.post { onStateChanged("SPEAKING") } }
                 override fun onDone(utteranceId: String?) {
                     mainHandler.post {
                         onStateChanged("IDLE")
@@ -61,9 +56,7 @@ class SynapseMainLooperVoice(
                     }
                 }
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    mainHandler.post { onStateChanged("IDLE") }
-                }
+                override fun onError(utteranceId: String?) { mainHandler.post { onStateChanged("IDLE") } }
             })
         }
     }
@@ -75,10 +68,7 @@ class SynapseMainLooperVoice(
             mainHandler.removeCallbacksAndMessages(null)
             recognizer?.destroy()
             recognizer = null
-            if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-                onStateChanged("IDLE")
-                return@post
-            }
+            if (!SpeechRecognizer.isRecognitionAvailable(context)) { onStateChanged("IDLE"); return@post }
             val sr = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
             recognizer = sr
             sr.setRecognitionListener(object : RecognitionListener {
@@ -95,12 +85,7 @@ class SynapseMainLooperVoice(
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onResults(results: Bundle?) {
                     val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                    if (spoken.isNotEmpty()) {
-                        onStateChanged("THINKING")
-                        onFinalSpoken(spoken)
-                    } else {
-                        onStateChanged("IDLE")
-                    }
+                    if (spoken.isNotEmpty()) { onStateChanged("THINKING"); onFinalSpoken(spoken) } else onStateChanged("IDLE")
                 }
             })
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -116,8 +101,7 @@ class SynapseMainLooperVoice(
         val clean = SynapseAiCleaner.cleanForSpeech(rawText)
         if (clean.isEmpty()) return
         mainHandler.post {
-            val uttId = if (isLiveSession) "synapse_live_utt" else "synapse_msg_utt"
-            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, uttId)
+            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, if (isLiveSession) "synapse_live_utt" else "synapse_msg_utt")
         }
     }
 
@@ -134,10 +118,8 @@ class SynapseMainLooperVoice(
     fun shutdown() {
         mainHandler.post {
             mainHandler.removeCallbacksAndMessages(null)
-            runCatching { recognizer?.destroy() }
-            recognizer = null
-            runCatching { tts?.stop(); tts?.shutdown() }
-            tts = null
+            runCatching { recognizer?.destroy() }; recognizer = null
+            runCatching { tts?.stop(); tts?.shutdown() }; tts = null
         }
     }
 }
@@ -150,7 +132,6 @@ class SynapseCloudClient(private val context: Context) {
         .readTimeout(55, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
-
     private var activeWs: WebSocket? = null
 
     fun sweepOldSharedCache() {
@@ -161,7 +142,6 @@ class SynapseCloudClient(private val context: Context) {
     }
 
     fun closeBackgroundSocketGracefully() {
-        // Audit Fix B-06: graceful 1000 drain instead of abrupt cancel()
         activeWs?.close(1000, "App backgrounded")
         activeWs = null
     }
@@ -170,6 +150,25 @@ class SynapseCloudClient(private val context: Context) {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
         return mac.doFinal("$ts.$rawBody".toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    /** Dual-Auth Request Executor: tries HMAC first; if HTTP 401/403, retries with X-Biolab-Token automatically! */
+    private fun executeAuthedCall(url: String, secret: String, method: String, rawBody: String?): Response {
+        val media = "application/json; charset=utf-8".toMediaType()
+        val ts = System.currentTimeMillis()
+        val b1 = Request.Builder().url(url)
+            .header("X-Nexus-Timestamp", ts.toString())
+            .header("X-Nexus-Signature", hmacHex(secret, ts, rawBody.orEmpty()))
+        if (method == "POST") b1.post((rawBody ?: "{}").toRequestBody(media)) else b1.get()
+        val r1 = http.newCall(b1.build()).execute()
+        if (r1.code != 401 && r1.code != 403) return r1
+        r1.close()
+
+        val b2 = Request.Builder().url(url)
+            .header("X-Biolab-Token", secret)
+            .header("Authorization", "Bearer $secret")
+        if (method == "POST") b2.post((rawBody ?: "{}").toRequestBody(media)) else b2.get()
+        return http.newCall(b2.build()).execute()
     }
 
     suspend fun copyAndPrepareAttachment(uri: Uri, baseUrl: String, secret: String): SynapseAttachment = withContext(Dispatchers.IO) {
@@ -182,31 +181,21 @@ class SynapseCloudClient(private val context: Context) {
             if (idx >= 0 && c.moveToFirst()) name = c.getString(idx) ?: name
         }
         val bytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-        val isText = mime.startsWith("text/") || Regex("""(?i)\.(txt|md|json|csv|kt|py|ts|js|sql|html|css|xml|yaml|yml|log)$""").containsMatchIn(name)
-        if (isText && bytes.size <= 300_000) {
-            return@withContext SynapseAttachment(name, bytes.toString(Charsets.UTF_8).take(14000), null)
-        }
+        val isText = mime.startsWith("text/") || Regex("(?i)\\.(txt|md|json|csv|kt|py|ts|js|sql|html|css|xml|yaml|yml|log)$").containsMatchIn(name)
+        if (isText && bytes.size <= 300_000) return@withContext SynapseAttachment(name, bytes.toString(Charsets.UTF_8).take(14000), null)
         if (secret.isBlank()) return@withContext SynapseAttachment(name, "[Berkas $name (${bytes.size / 1024} KB)]", null)
         val cleanBase = baseUrl.trim().trimEnd('/')
-        val preBody = JSONObject().apply {
-            put("fileName", name)
-            put("mimeType", mime)
-            put("sizeBytes", bytes.size)
-        }.toString()
-        val ts = System.currentTimeMillis()
-        val preReq = Request.Builder()
-            .url("$cleanBase/v1/presign-upload")
-            .header("X-Nexus-Timestamp", ts.toString())
-            .header("X-Nexus-Signature", hmacHex(secret, ts, preBody))
-            .post(preBody.toRequestBody("application/json".toMediaType()))
-            .build()
-        val preObj = http.newCall(preReq).execute().use { r -> runCatching { JSONObject(r.body?.string().orEmpty()) }.getOrNull() }
+        val preBody = JSONObject().apply { put("fileName", name); put("mimeType", mime); put("sizeBytes", bytes.size) }.toString()
+        val preObj = executeAuthedCall("$cleanBase/v1/presign-upload", secret, "POST", preBody).use { r ->
+            runCatching { JSONObject(r.body?.string().orEmpty()) }.getOrNull()
+        }
         val uploadUrl = preObj?.optString("uploadUrl").orEmpty()
         val r2Key = preObj?.optString("r2Key").orEmpty()
         if (uploadUrl.isNotBlank() && r2Key.isNotBlank()) {
             val putReq = Request.Builder().url(uploadUrl).put(bytes.toRequestBody(mime.toMediaType())).build()
-            val ok = runCatching { http.newCall(putReq).execute().use { it.isSuccessful } }.getOrDefault(false)
-            if (ok) return@withContext SynapseAttachment(name, null, r2Key)
+            if (runCatching { http.newCall(putReq).execute().use { it.isSuccessful } }.getOrDefault(false)) {
+                return@withContext SynapseAttachment(name, null, r2Key)
+            }
         }
         SynapseAttachment(name, "[Lampiran $name (${bytes.size / 1024} KB)]", null)
     }
@@ -235,14 +224,7 @@ class SynapseCloudClient(private val context: Context) {
                 if (requestPdfR2) put("requested_artifacts", JSONArray().put("PDF"))
                 if (!r2Key.isNullOrBlank()) put("r2_object_key", r2Key)
             }.toString()
-            val ts = System.currentTimeMillis()
-            val req = Request.Builder()
-                .url("$cleanBase/v1/nexus-stream")
-                .header("X-Nexus-Timestamp", ts.toString())
-                .header("X-Nexus-Signature", hmacHex(secret, ts, body))
-                .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-            http.newCall(req).execute().use { resp ->
+            executeAuthedCall("$cleanBase/v1/nexus-stream", secret, "POST", body).use { resp ->
                 val lines = resp.body?.string().orEmpty().lines()
                 var finalCard: JSONObject? = null
                 for (l in lines) {
@@ -265,15 +247,11 @@ class SynapseCloudClient(private val context: Context) {
             }
         }
 
-        // Try Low-Latency WebSocket Streaming (/v1/biolab-live) first when not incognito
         if (!incognito && r2Key.isNullOrBlank()) {
-            val wsAttempt = runCatching {
-                streamViaWebSocket(cleanBase, secret, finalPrompt, model, modality, allowCode, onStreamDelta)
-            }.getOrNull()
+            val wsAttempt = runCatching { streamViaWebSocket(cleanBase, secret, finalPrompt, model, modality, allowCode, onStreamDelta) }.getOrNull()
             if (wsAttempt != null && wsAttempt.first.isNotBlank()) return@withContext wsAttempt
         }
 
-        // HTTP Fallback (/v1/biolab-chat)
         val histArr = JSONArray()
         history.takeLast(10).forEach { (isUser, txt) ->
             if (txt.isNotBlank()) {
@@ -292,24 +270,45 @@ class SynapseCloudClient(private val context: Context) {
             put("surface", if (incognito) "incognito_zero_pii" else "android")
             if (!r2Key.isNullOrBlank()) put("extra_context", "R2_OBJECT_KEY=$r2Key")
         }.toString()
-        val ts = System.currentTimeMillis()
-        val req = Request.Builder()
-            .url("$cleanBase/v1/biolab-chat")
-            .header("X-Nexus-Timestamp", ts.toString())
-            .header("X-Nexus-Signature", hmacHex(secret, ts, body))
-            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        http.newCall(req).execute().use { resp ->
-            val obj = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
-            if (!resp.isSuccessful || obj == null || !obj.optBoolean("ok", false)) {
-                return@withContext ("Kendala koneksi: ${obj?.optString("error") ?: "HTTP ${resp.code}"}" to "Offline")
+
+        executeAuthedCall("$cleanBase/v1/biolab-chat", secret, "POST", body).use { resp ->
+            val rawTxt = resp.body?.string().orEmpty()
+            val obj = runCatching { JSONObject(rawTxt) }.getOrNull()
+            if (resp.isSuccessful && obj != null && obj.optString("answer").isNotBlank()) {
+                val ans = SynapseAiCleaner.cleanOutput(obj.optString("answer"), allowCode, false)
+                val lead = friendlyModel(obj.optString("lead_model", model))
+                val cache = if (obj.optInt("cached_tokens", 0) > 0) " · Cache Hit" else ""
+                val lat = obj.optLong("latency_ms", 0L).let { if (it > 0) " · ${it} ms" else "" }
+                return@withContext (ans to (lead + cache + lat))
             }
-            val ans = SynapseAiCleaner.cleanOutput(obj.optString("answer"), allowCode, false)
-            val lead = friendlyModel(obj.optString("lead_model", model))
-            val cache = if (obj.optInt("cached_tokens", 0) > 0) " · Cache Hit" else ""
-            val zeroPii = if (obj.optBoolean("zero_pii_firewall", false)) " · Zero-PII" else ""
-            val lat = obj.optLong("latency_ms", 0L).let { if (it > 0) " · ${it} ms" else "" }
-            ans to (lead + zeroPii + cache + lat)
+            // Secondary BioLab /actions fallback if user entered BIOLAB_SYNC_TOKEN
+            if (resp.code == 401 || resp.code == 404) {
+                val bioBody = JSONObject().apply {
+                    put("action", "askAi")
+                    put("args", JSONObject().apply {
+                        put("question", finalPrompt)
+                        put("history", histArr)
+                        put("modelId", model)
+                        put("unhinged", true)
+                    })
+                }.toString()
+                val bioReq = Request.Builder()
+                    .url("https://gayuh-biolab.pages.dev/actions")
+                    .header("X-Biolab-Token", secret)
+                    .post(bioBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                val bioTry = runCatching {
+                    http.newCall(bioReq).execute().use { br ->
+                        val bo = JSONObject(br.body?.string().orEmpty())
+                        val ba = bo.optString("answer").ifBlank { bo.optString("message") }
+                        if (br.isSuccessful && ba.isNotBlank()) {
+                            SynapseAiCleaner.cleanOutput(ba, allowCode, false) to friendlyModel(bo.optString("modelId", model))
+                        } else null
+                    }
+                }.getOrNull()
+                if (bioTry != null) return@withContext bioTry
+            }
+            return@withContext ("Gangguan (HTTP ${resp.code}): ${obj?.optString("error") ?: rawTxt.take(120)}" to "Info")
         }
     }
 
@@ -324,25 +323,20 @@ class SynapseCloudClient(private val context: Context) {
     ): Pair<String, String>? = suspendCancellableCoroutine { cont ->
         val ts = System.currentTimeMillis()
         val sig = hmacHex(secret, ts, "")
-        val wsUrl = cleanBase.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/v1/biolab-live?ts=$ts&sig=$sig"
+        val encTok = URLEncoder.encode(secret, "UTF-8")
+        val wsUrl = cleanBase.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/v1/biolab-live?ts=$ts&sig=$sig&token=$encTok"
         val turnId = "nx_" + ts
         val rawBuf = StringBuilder()
         var nonShrinkingDisplay = ""
         var finished = false
 
-        val req = Request.Builder().url(wsUrl).build()
-        val ws = http.newWebSocket(req, object : WebSocketListener() {
+        val ws = http.newWebSocket(Request.Builder().url(wsUrl).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 activeWs = webSocket
-                val payload = JSONObject().apply {
-                    put("type", "ASK")
-                    put("turn_id", turnId)
-                    put("question", prompt)
-                    put("preferred_model", model)
-                    put("source", modality)
-                    put("unhinged", true)
-                }.toString()
-                webSocket.send(payload)
+                webSocket.send(JSONObject().apply {
+                    put("type", "ASK"); put("turn_id", turnId); put("question", prompt)
+                    put("preferred_model", model); put("source", modality); put("unhinged", true)
+                }.toString())
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val f = runCatching { JSONObject(text) }.getOrNull() ?: return
@@ -350,38 +344,28 @@ class SynapseCloudClient(private val context: Context) {
                 when (f.optString("type")) {
                     "TOKEN_DELTA" -> {
                         rawBuf.append(f.optString("delta"))
-                        val clean = SynapseAiCleaner.cleanOutput(rawBuf.toString(), allowCode, isStreaming = true)
-                        // Audit Fix P0-01 + #48: Non-shrinking LCP streaming cursor
+                        val clean = SynapseAiCleaner.cleanOutput(rawBuf.toString(), allowCode, true)
                         if (clean.length >= nonShrinkingDisplay.length) {
                             nonShrinkingDisplay = clean
                             onStreamDelta(nonShrinkingDisplay)
                         }
                     }
-                    "TURN_DONE" -> {
-                        if (!finished) {
-                            finished = true
-                            val ans = SynapseAiCleaner.cleanOutput(f.optString("answer").ifBlank { rawBuf.toString() }, allowCode, false)
-                            val lead = friendlyModel(f.optString("lead_model", model))
-                            val cache = if (f.optInt("cached_tokens", 0) > 0) " · Cache Hit" else ""
-                            val lat = f.optLong("latency_ms", 0L).let { if (it > 0) " · ${it} ms" else "" }
-                            webSocket.close(1000, "turn_done")
-                            if (cont.isActive) cont.resume(ans to (lead + cache + lat))
-                        }
+                    "TURN_DONE" -> if (!finished) {
+                        finished = true
+                        val ans = SynapseAiCleaner.cleanOutput(f.optString("answer").ifBlank { rawBuf.toString() }, allowCode, false)
+                        val lead = friendlyModel(f.optString("lead_model", model))
+                        val cache = if (f.optInt("cached_tokens", 0) > 0) " · Cache Hit" else ""
+                        webSocket.close(1000, "done")
+                        if (cont.isActive) cont.resume(ans to (lead + cache))
                     }
-                    "ERROR" -> {
-                        if (!finished) {
-                            finished = true
-                            webSocket.close(1000, "err")
-                            if (cont.isActive) cont.resume(null)
-                        }
+                    "ERROR" -> if (!finished) {
+                        finished = true; webSocket.close(1000, "err")
+                        if (cont.isActive) cont.resume(null)
                     }
                 }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (!finished) {
-                    finished = true
-                    if (cont.isActive) cont.resume(null)
-                }
+                if (!finished) { finished = true; if (cont.isActive) cont.resume(null) }
             }
         })
         cont.invokeOnCancellation { ws.close(1000, "cancelled") }
@@ -389,34 +373,17 @@ class SynapseCloudClient(private val context: Context) {
 
     suspend fun pinMemoryRule(baseUrl: String, secret: String, statement: String): Boolean = withContext(Dispatchers.IO) {
         if (secret.isBlank() || statement.isBlank()) return@withContext false
-        val cleanBase = baseUrl.trim().trimEnd('/')
         val body = JSONObject().apply {
-            put("action", "ADD_HABIT")
-            put("domain_scope", "GLOBAL")
-            put("rule_statement", "[PINNED] " + statement.take(260))
+            put("action", "ADD_HABIT"); put("domain_scope", "GLOBAL"); put("rule_statement", "[PINNED] " + statement.take(260))
         }.toString()
-        val ts = System.currentTimeMillis()
-        val req = Request.Builder()
-            .url("$cleanBase/v1/vault-admin")
-            .header("X-Nexus-Timestamp", ts.toString())
-            .header("X-Nexus-Signature", hmacHex(secret, ts, body))
-            .post(body.toRequestBody("application/json".toMediaType()))
-            .build()
-        runCatching { http.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+        runCatching { executeAuthedCall("${baseUrl.trim().trimEnd('/')}/v1/vault-admin", secret, "POST", body).use { it.isSuccessful } }.getOrDefault(false)
     }
 
     suspend fun fetchVaultSummary(baseUrl: String, secret: String): String = withContext(Dispatchers.IO) {
-        if (secret.isBlank()) return@withContext "Masukkan DEVICE_HMAC_SECRET terlebih dahulu."
-        val cleanBase = baseUrl.trim().trimEnd('/')
-        val ts = System.currentTimeMillis()
-        val req = Request.Builder()
-            .url("$cleanBase/v1/vault-admin")
-            .header("X-Nexus-Timestamp", ts.toString())
-            .header("X-Nexus-Signature", hmacHex(secret, ts, ""))
-            .get()
-            .build()
+        if (secret.isBlank()) return@withContext "Masukkan kunci akses terlebih dahulu."
         runCatching {
-            http.newCall(req).execute().use { r ->
+            executeAuthedCall("${baseUrl.trim().trimEnd('/')}/v1/vault-admin", secret, "GET", null).use { r ->
+                if (!r.isSuccessful) return@use "Status HTTP ${r.code}: periksa DEVICE_HMAC_SECRET / BIOLAB_SYNC_TOKEN."
                 val o = JSONObject(r.body?.string().orEmpty())
                 val wt = o.optJSONObject("wallet_telemetry")
                 val ant = wt?.optDouble("anthropic_remaining_usd", 5.0) ?: 5.0
@@ -426,7 +393,7 @@ class SynapseCloudClient(private val context: Context) {
                 val vlt = o.optJSONArray("vault_items")?.length() ?: 0
                 "Anthropic: US$%.3f · OpenAI: US$%.3f · Cache Hit: %d%%\nMemori Aktif: %d kebiasaan + %d vektor 1024-d".format(Locale.US, ant, oai, hit, hab, vlt)
             }
-        }.getOrElse { "Gagal memuat ringkasan vault: ${it.message}" }
+        }.getOrElse { "Gagal memuat vault: ${it.message}" }
     }
 
     companion object {

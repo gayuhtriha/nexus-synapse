@@ -1,9 +1,5 @@
 package id.gayuh.nexus.synapse
 
-/**
- * 3-Loop Multi-Agent Verified (Wave 3 — 35/35 PASS) Linear O(n) Anti-JSON,
- * 38-Char Streaming Holdback & Clause-Stripping Negation Parser for Nexus Synapse.
- */
 data class SynapseSegment(val isCode: Boolean, val lang: String, val content: String)
 
 object SynapseAiCleaner {
@@ -13,23 +9,22 @@ object SynapseAiCleaner {
         "internal_json", "logger", "context", "memory", "vault",
         "metadata", "structured_data"
     )
-
-    private val XML_DEEP_RE = Regex("""(?is)<deep_layers>.*?(?:</deep_layers>|$)""")
-    private val TRACE_RE = Regex("""\[Trace:\s*[^\]]+\]""", RegexOption.IGNORE_CASE)
-    private val LOGGER_PFX_RE = Regex("""(?i)\b(?:logger|deep_layers|structured_data|context_patch)\s*[:\-]\s*(?=\{)""")
-    private val STIFF_INTRO_RE = Regex("""(?i)(?:^(?:halo!?\s*)?saya adalah 3-cortex,?[^.\n]*\.?\s*|,?\s*diintegrasikan dengan perangkat[^.\n]*\.?)""")
-    private val QUOTED_KEY_RE = Regex(""""[^"]+"\s*:""")
-    private val LEAD_OBJ_RE = Regex("""^\{\s*"[^"]+"\s*:""")
-    private val LEAD_ARR_RE = Regex("""^\[\s*(?:\{|"[^"]+"\s*,)""")
+    private val XML_DEEP_RE = Regex("(?is)<deep_layers>.*?(?:</deep_layers>|$)")
+    private val TRACE_RE = Regex("\\[Trace:\\s*[^\\]]+\\]", RegexOption.IGNORE_CASE)
+    private val LOGGER_PFX_RE = Regex("(?i)\\b(?:logger|deep_layers|structured_data|context_patch)\\s*[:\\-]\\s*(?=\\{)")
+    private val STIFF_INTRO_RE = Regex("(?i)(?:^(?:halo!?\\s*)?saya adalah 3-cortex,?[^.\\n]*\\.?\\s*|,?\\s*diintegrasikan dengan perangkat[^.\\n]*\\.?)")
+    private val QUOTED_KEY_RE = Regex("\\x22[^\\x22]+\\x22\\s*:")
+    private val LEAD_OBJ_RE = Regex("^\\{\\s*\\x22[^\\x22]+\\x22\\s*:")
+    private val LEAD_ARR_RE = Regex("^\\[\\s*(?:\\{|\\x22[^\\x22]+\\x22\\s*,)")
 
     private val NEG_CLAUSE_RE = Regex(
-        """(?i)\b(?:jangan(?!\s+lupa\b)|tanpa|bukan|hindari|anti|dilarang|tidak\s+(?:usah|perlu)|gak\s+(?:usah|perlu)|no|without|avoid)\b(?:(?!\b(?:tapi|melainkan|langsung|cukup|tolong|buatkan|tuliskan)\b)[^,.;!?\n]){0,28}\b(?:json|kode|code|script|typescript|javascript|kotlin|python|sql|pgvector|html|css|curl|yaml|xml|regex|bash|shell)\b(?:\s*(?:atau|dan|or|and|/)\s*\b(?:json|kode|code|script|typescript|javascript|kotlin|python|sql|pgvector|html|css|curl|yaml|xml|regex|bash|shell)\b)*"""
+        "(?i)\\b(?:jangan(?!\\s+lupa\\b)|tanpa|bukan|hindari|anti|dilarang|tidak\\s+(?:usah|perlu)|gak\\s+(?:usah|perlu)|no|without|avoid)\\b(?:(?!\\b(?:tapi|melainkan|langsung|cukup|tolong|buatkan|tuliskan)\\b)[^,.;!?\\n]){0,28}\\b(?:json|kode|code|script|typescript|javascript|kotlin|python|sql|pgvector|html|css|curl|yaml|xml|regex|bash|shell)\\b(?:\\s*(?:atau|dan|or|and|/)\\s*\\b(?:json|kode|code|script|typescript|javascript|kotlin|python|sql|pgvector|html|css|curl|yaml|xml|regex|bash|shell)\\b)*"
     )
     private val NON_PROG_RE = Regex(
-        """(?i)\bkode\s+(?:pos|otp|promo|voucher|booking|etik|referral|unik|area|negara|telepon|akses|verifikasi|bayar|billing|tiket)\b|\bscript\s+(?:video|iklan|konten|cerita|film|narasi|voice\s*over|podcast|tiktok|reels|shorts)\b"""
+        "(?i)\\bkode\\s+(?:pos|otp|promo|voucher|booking|etik|referral|unik|area|negara|telepon|akses|verifikasi|bayar|billing|tiket)\\b|\\bscript\\s+(?:video|iklan|konten|cerita|film|narasi|voice\\s*over|podcast|tiktok|reels|shorts)\\b"
     )
     private val POS_CODE_RE = Regex(
-        """(?i)\b(?:json|typescript|javascript|kotlin|sql|pgvector|html|css|curl|yaml|xml|regex|bash|shell|dockerfile)\b|\bpython\b(?!\s*(?:ular|reticulatus))|\b(?:kode|code|script)\s+(?:program|python|kotlin|ts|js|sql|html|css|api|backend|frontend|fungsi|function|class|worker)\b|\b(?:buatkan|tulis(?:kan)?|berikan|generate|contoh|tampilkan)\s+(?:langsung\s+)?(?:payload\s+|format\s+|struktur\s+|snippet\s+)?(?:json|kode|code|script)\b"""
+        "(?i)\\b(?:json|typescript|javascript|kotlin|sql|pgvector|html|css|curl|yaml|xml|regex|bash|shell|dockerfile)\\b|\\bpython\\b(?!\\s*(?:ular|reticulatus))|\\b(?:kode|code|script)\\s+(?:program|python|kotlin|ts|js|sql|html|css|api|backend|frontend|fungsi|function|class|worker)\\b|\\b(?:buatkan|tulis(?:kan)?|berikan|generate|contoh|tampilkan)\\s+(?:langsung\\s+)?(?:payload\\s+|format\\s+|struktur\\s+|snippet\\s+)?(?:json|kode|code|script)\\b"
     )
 
     fun userAskedForCodeOrJson(prompt: String): Boolean {
@@ -72,8 +67,8 @@ object SynapseAiCleaner {
                     } else k++
                 }
                 val body = if (closeStart != -1) pre.substring(minOf(lineEnd + 1, closeStart), closeStart) else pre.substring(minOf(lineEnd + 1, n0))
-                val isInternal = label in INTERNAL_FENCES || body.contains("\"deep_layers\"") || body.contains("\"memory_op\"") || body.contains("\"vault_ops\"")
-                val isJsonFence = (label == "json" || label == "jsonc" || label.isEmpty()) && (label.startsWith("json") || isStrictJson(body) || body.trimStart().startsWith("{\""))
+                val isInternal = label in INTERNAL_FENCES || body.contains("deep_layers") || body.contains("memory_op") || body.contains("vault_ops")
+                val isJsonFence = (label == "json" || label == "jsonc" || label.isEmpty()) && (label.startsWith("json") || isStrictJson(body))
                 if (isInternal || (!allowCode && isJsonFence)) {
                     i0 = closeEnd
                     if (i0 < n0 && pre[i0] == '\r') i0++
@@ -134,12 +129,11 @@ object SynapseAiCleaner {
                         j++
                     }
                     if (balEnd != -1) {
-                        val cand = text.substring(i, balEnd)
-                        if (isStrictJson(cand)) {
+                        if (isStrictJson(text.substring(i, balEnd))) {
                             i = balEnd
                             continue
                         }
-                    } else if (j == n && text.substring(i).trimStart().startsWith("{\"")) {
+                    } else if (j == n && LEAD_OBJ_RE.containsMatchIn(text.substring(i).trimStart())) {
                         break
                     }
                 }
@@ -147,7 +141,6 @@ object SynapseAiCleaner {
                 i++
             }
             text = out.toString()
-
             if (isStreaming && text.length > 4) {
                 val tail = text.takeLast(minOf(38, text.length))
                 val holdIdx = tail.lastIndexOfAny(charArrayOf('<', '`', '~', '{'))
@@ -164,9 +157,9 @@ object SynapseAiCleaner {
 
     fun cleanForSpeech(raw: String): String {
         return cleanOutput(raw, allowCode = false, isStreaming = false)
-            .replace(Regex("""```[\s\S]*?```"""), " ")
-            .replace(Regex("""[`#*_>~|]"""), " ")
-            .replace(Regex("""\s+"""), " ")
+            .replace(Regex("```[\\s\\S]*?```"), " ")
+            .replace(Regex("[`#*_>~|]"), " ")
+            .replace(Regex("\\s+"), " ")
             .trim()
             .take(620)
     }
@@ -174,7 +167,7 @@ object SynapseAiCleaner {
     fun splitCodeSegments(md: String): List<SynapseSegment> {
         if (md.isBlank()) return emptyList()
         val res = mutableListOf<SynapseSegment>()
-        val re = Regex("""```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```""")
+        val re = Regex("```([a-zA-Z0-9_-]*)\\r?\\n([\\s\\S]*?)```")
         var last = 0
         for (m in re.findAll(md)) {
             if (m.range.first > last) {

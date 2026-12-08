@@ -1,38 +1,76 @@
-name: Build & Release Nexus Synapse APK
+name: Build & Publish Nexus Synapse APK
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  build-release-apk:
     runs-on: ubuntu-latest
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_HOME: /usr/local/lib/android/sdk
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-      - name: Assemble Nexus Synapse Release APK
-        run: gradle assembleRelease --no-daemon
-      - name: Locate & Rename Signed APK
+
+      - name: Configure Android SDK 35 & Build Tools
         run: |
-          APK_FILE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          cp "$APK_FILE" Nexus-Synapse-v1.0.0.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Nexus-Synapse-v1.0.0-APK
-          path: Nexus-Synapse-v1.0.0.apk
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v1.0.0-build${{ github.run_number }}
-          name: Nexus Synapse v1.0.0 (Build #${{ github.run_number }})
-          files: Nexus-Synapse-v1.0.0.apk
+          set -e
+          SDKMANAGER="${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "${SDKMANAGER}" ]; then
+            SDKMANAGER=$(find "${ANDROID_SDK_ROOT}" -name sdkmanager -type f | head -n 1)
+          fi
+          yes | "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_ROOT}" --licenses >/dev/null || true
+          "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_ROOT}" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          echo "sdk.dir=${ANDROID_SDK_ROOT}" > local.properties
+
+      - name: Install Gradle 8.10.2 & Assemble Release APK
+        run: |
+          set -e
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.10.2-bin.zip -o /tmp/gradle.zip
+          unzip -q -o /tmp/gradle.zip -d /tmp/gradle-dist
+          chmod +x /tmp/gradle-dist/gradle-8.10.2/bin/gradle
+          /tmp/gradle-dist/gradle-8.10.2/bin/gradle assembleRelease --no-daemon --stacktrace
+
+          mkdir -p dist_apk
+          APK_OUT=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          test -n "${APK_OUT}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          cp "${APK_OUT}" "dist_apk/Nexus-Synapse-latest.apk"
+          cp "${APK_OUT}" "dist_apk/Nexus-Synapse-v1.0.1-${SHORT_SHA}.apk"
+          ls -lh dist_apk/
+
+      - name: Publish Direct .APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG_NAME="latest"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTE=$(git log -1 --pretty=%B | head -n 1)
+
+          git tag -f "${TAG_NAME}" "${GITHUB_SHA}"
+          git push -f origin "${TAG_NAME}"
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" "dist_apk/Nexus-Synapse-latest.apk" "dist_apk/Nexus-Synapse-v1.0.1-${SHORT_SHA}.apk" --clobber
+            gh release edit "${TAG_NAME}" --title "Nexus Synapse v1.0.1 (${SHORT_SHA})" --notes "Unduh langsung APK: Nexus-Synapse-latest.apk — ${NOTE}"
+          else
+            gh release create "${TAG_NAME}" \
+              "dist_apk/Nexus-Synapse-latest.apk" \
+              "dist_apk/Nexus-Synapse-v1.0.1-${SHORT_SHA}.apk" \
+              --title "Nexus Synapse v1.0.1 (${SHORT_SHA})" \
+              --notes "Unduh langsung APK: Nexus-Synapse-latest.apk — ${NOTE}"
+          fi
