@@ -9,13 +9,18 @@ object SynapseAiCleaner {
         "internal_json", "logger", "context", "memory", "vault",
         "metadata", "structured_data"
     )
-    private val XML_DEEP_RE = Regex("(?is)<deep_layers>.*?(?:</deep_layers>|$)")
+    private val XML_DEEP_RE = Regex("(?is)<(?:deep_layers|memory_extract|vault_ops|internal_thought)>.*?(?:</(?:deep_layers|memory_extract|vault_ops|internal_thought)>|$)")
     private val TRACE_RE = Regex("\\[Trace:\\s*[^\\]]+\\]", RegexOption.IGNORE_CASE)
-    private val LOGGER_PFX_RE = Regex("(?i)\\b(?:logger|deep_layers|structured_data|context_patch)\\s*[:\\-]\\s*(?=\\{)")
+    private val LOGGER_PFX_RE = Regex("(?i)\\b(?:logger|deep_layers|structured_data|context_patch|memory_extract|vault_ops)\\s*[:\\-]\\s*(?=\\{)")
     private val STIFF_INTRO_RE = Regex("(?i)(?:^(?:halo!?\\s*)?saya adalah 3-cortex,?[^.\\n]*\\.?\\s*|,?\\s*diintegrasikan dengan perangkat[^.\\n]*\\.?)")
     private val QUOTED_KEY_RE = Regex("\\x22[^\\x22]+\\x22\\s*:")
     private val LEAD_OBJ_RE = Regex("^\\{\\s*\\x22[^\\x22]+\\x22\\s*:")
     private val LEAD_ARR_RE = Regex("^\\[\\s*(?:\\{|\\x22[^\\x22]+\\x22\\s*,)")
+    private val HOLDBACK_PREFIXES = listOf(
+        "<deep_layers", "<memory_extract", "<vault_ops", "<internal_thought",
+        "```deep_layers", "```memory", "```vault", "```telemetry", "```internal",
+        "{\"deep_layers", "{\"memory_extract", "{\"vault_ops", "{\"memory_op", "[Trace:"
+    )
 
     private val NEG_CLAUSE_RE = Regex(
         "(?i)\\b(?:jangan(?!\\s+lupa\\b)|tanpa|bukan|hindari|anti|dilarang|tidak\\s+(?:usah|perlu)|gak\\s+(?:usah|perlu)|no|without|avoid)\\b(?:(?!\\b(?:tapi|melainkan|langsung|cukup|tolong|buatkan|tuliskan)\\b)[^,.;!?\\n]){0,28}\\b(?:json|kode|code|script|typescript|javascript|kotlin|python|sql|pgvector|html|css|curl|yaml|xml|regex|bash|shell)\\b(?:\\s*(?:atau|dan|or|and|/)\\s*\\b(?:json|kode|code|script|typescript|javascript|kotlin|python|sql|pgvector|html|css|curl|yaml|xml|regex|bash|shell)\\b)*"
@@ -25,6 +30,10 @@ object SynapseAiCleaner {
     )
     private val POS_CODE_RE = Regex(
         "(?i)\\b(?:json|typescript|javascript|kotlin|sql|pgvector|html|css|curl|yaml|xml|regex|bash|shell|dockerfile)\\b|\\bpython\\b(?!\\s*(?:ular|reticulatus))|\\b(?:kode|code|script)\\s+(?:program|python|kotlin|ts|js|sql|html|css|api|backend|frontend|fungsi|function|class|worker)\\b|\\b(?:buatkan|tulis(?:kan)?|berikan|generate|contoh|tampilkan)\\s+(?:langsung\\s+)?(?:payload\\s+|format\\s+|struktur\\s+|snippet\\s+)?(?:json|kode|code|script)\\b"
+    )
+
+    private val FILLER_OPENERS_RE = Regex(
+        "(?i)^(?:oke|baik|siap|tentu|nah|catatan|berikut(?:\\s+adalah)?|jadwalmu\\s+sudah\\s+kucatat(?:\\s+di\\s+memori\\s+global)?|sudah\\s+kucatat|saya\\s+catat)\\s*[,:.!\\-]*\\s*"
     )
 
     fun userAskedForCodeOrJson(prompt: String): Boolean {
@@ -38,6 +47,18 @@ object SynapseAiCleaner {
         if (t.first() == '{' && t.last() == '}') return QUOTED_KEY_RE.containsMatchIn(t) && LEAD_OBJ_RE.containsMatchIn(t)
         if (t.first() == '[' && t.last() == ']') return LEAD_ARR_RE.containsMatchIn(t)
         return false
+    }
+
+    private fun findPartialSuffixHoldback(text: String): Int? {
+        for (marker in HOLDBACK_PREFIXES) {
+            val maxCheck = minOf(text.length, marker.length - 1)
+            for (len in maxCheck downTo 2) {
+                if (text.endsWith(marker.substring(0, len), ignoreCase = true)) {
+                    return text.length - len
+                }
+            }
+        }
+        return null
     }
 
     fun cleanOutput(raw: String, allowCode: Boolean, isStreaming: Boolean = false): String {
@@ -141,14 +162,17 @@ object SynapseAiCleaner {
                 i++
             }
             text = out.toString()
-            if (isStreaming && text.length > 4) {
-                val tail = text.takeLast(minOf(38, text.length))
-                val holdIdx = tail.lastIndexOfAny(charArrayOf('<', '`', '~', '{'))
-                if (holdIdx >= 0) {
-                    val suffix = tail.substring(holdIdx)
-                    if (!suffix.contains(' ') || suffix.startsWith("```") || suffix.startsWith("{")) {
-                        text = text.dropLast(tail.length - holdIdx)
-                    }
+        }
+
+        if (isStreaming && text.length > 2) {
+            val holdAt = findPartialSuffixHoldback(text)
+            if (holdAt != null) {
+                text = text.substring(0, holdAt)
+            } else if (!allowCode) {
+                val tail = text.takeLast(minOf(32, text.length))
+                val braceIdx = tail.lastIndexOf('{')
+                if (braceIdx >= 0 && tail.substring(braceIdx).contains('"')) {
+                    text = text.dropLast(tail.length - braceIdx)
                 }
             }
         }
@@ -164,10 +188,31 @@ object SynapseAiCleaner {
             .take(620)
     }
 
+    /** Extracts a crisp factual statement for Pin Memori without conversational fluff or raw Markdown markers. */
+    fun extractPinFact(raw: String): String {
+        val cleaned = cleanOutput(raw, allowCode = false, isStreaming = false)
+            .replace(Regex("```[\\s\\S]*?```"), " ")
+            .replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+        val lines = cleaned.lines()
+            .map { it.trim().removePrefix("- ").removePrefix("• ").replace(Regex("^\\d+\\.\\s+"), "").replace(Regex("^#+\\s+"), "").trim() }
+            .filter { it.length >= 12 && !it.endsWith("?") && !it.startsWith("|") }
+
+        val candidate = lines.firstOrNull { line ->
+            val stripped = line.replace(FILLER_OPENERS_RE, "").trim()
+            stripped.length >= 14 && (Regex("\\d").containsMatchIn(stripped) || stripped.contains(":"))
+        } ?: lines.firstOrNull().orEmpty()
+
+        val finalFact = candidate.replace(FILLER_OPENERS_RE, "").trim()
+        return finalFact.ifBlank { cleaned.lineSequence().firstOrNull().orEmpty().trim() }.take(260)
+    }
+
+    /** Splits prose vs fenced code blocks, gracefully handling unclosed streaming code fences too. */
     fun splitCodeSegments(md: String): List<SynapseSegment> {
         if (md.isBlank()) return emptyList()
         val res = mutableListOf<SynapseSegment>()
-        val re = Regex("```([a-zA-Z0-9_-]*)\\r?\\n([\\s\\S]*?)```")
+        val re = Regex("```([a-zA-Z0-9_-]*)\\r?\\n([\\s\\S]*?)(?:```|$)")
         var last = 0
         for (m in re.findAll(md)) {
             if (m.range.first > last) {

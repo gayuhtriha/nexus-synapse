@@ -14,12 +14,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -99,10 +104,23 @@ fun LiquidTopDownHeroStage(
     bgColor: Color,
     compact: Boolean,
     isActiveEnergy: Boolean,
+    isLightStatusBar: Boolean = true,
     expandedHeight: Dp = 375.dp,
-    compactHeight: Dp = 96.dp,
+    compactHeight: Dp = 92.dp,
     onClickCompact: (() -> Unit)? = null
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember { mutableStateOf(true) }
+    var wakeTick by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, ev ->
+            isResumed = ev == Lifecycle.Event.ON_RESUME || ev == Lifecycle.Event.ON_START
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
     val stageHeight by animateDpAsState(
         targetValue = if (compact) compactHeight else expandedHeight,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessLow),
@@ -113,13 +131,27 @@ fun LiquidTopDownHeroStage(
         animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessLow),
         label = "liquidEnergy"
     )
-    var timeSec by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
-        val t0 = withFrameNanos { it }
-        while (true) {
-            withFrameNanos { now -> timeSec = ((now - t0) / 1_000_000_000.0).toFloat() }
+
+    // Auto-idle frame throttle: runs 120Hz smoothly when active/transitioning, suspends after 3.2s idle to save battery
+    var timeSec by remember { mutableFloatStateOf(1.4f) }
+    LaunchedEffect(isResumed, isActiveEnergy, compact, wakeTick) {
+        if (!isResumed) return@LaunchedEffect
+        val burstStartNs = withFrameNanos { it }
+        val startOffsetSec = timeSec
+        val idleBudgetNs = 3_200_000_000L
+        while (isResumed) {
+            var keepRunning = true
+            withFrameNanos { now ->
+                val dtSec = ((now - burstStartNs) / 1_000_000_000.0).toFloat()
+                timeSec = startOffsetSec + dtSec
+                if (!isActiveEnergy && (now - burstStartNs) > idleBudgetNs) {
+                    keepRunning = false
+                }
+            }
+            if (!keepRunning) break
         }
     }
+
     val agslShader = remember {
         if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(LIQUID_TOP_DOWN_AGSL) }.getOrNull() else null
     }
@@ -131,7 +163,14 @@ fun LiquidTopDownHeroStage(
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { maskFilter = BlurMaskFilter(56f, BlurMaskFilter.Blur.NORMAL) }
     }
     val clickMod = if (compact && onClickCompact != null) {
-        Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClickCompact)
+        Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = {
+                wakeTick++
+                onClickCompact()
+            }
+        )
     } else Modifier
 
     Canvas(modifier = Modifier.fillMaxWidth().height(stageHeight).then(clickMod)) {
@@ -161,5 +200,17 @@ fun LiquidTopDownHeroStage(
                 nc.drawCircle(w * (0.61f + 0.04f * cos(timeSec * 0.8f)), h * (0.52f + 0.04f * sin(timeSec * 0.7f)), h * 0.17f, blurCoralPaint)
             }
         }
+
+        // Top bezel readability scrim so status bar clock/icons stay razor-sharp over the liquid waves
+        val scrimHeight = minOf(size.height, 44.dp.toPx())
+        val topScrimColor = if (isLightStatusBar) bgColor.copy(alpha = 0.74f) else Color(0x99050811)
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(topScrimColor, Color.Transparent),
+                startY = 0f,
+                endY = scrimHeight
+            ),
+            size = Size(size.width, scrimHeight)
+        )
     }
 }
