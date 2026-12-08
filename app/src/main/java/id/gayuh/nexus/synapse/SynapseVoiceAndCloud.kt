@@ -262,7 +262,9 @@ class SynapseCloudClient(private val context: Context) {
             }
         }
         val body = JSONObject().apply {
+            put("prompt", finalPrompt)
             put("question", finalPrompt)
+            put("raw_question", finalPrompt)
             put("preferred_model", model)
             put("history", histArr)
             put("unhinged", true)
@@ -308,6 +310,37 @@ class SynapseCloudClient(private val context: Context) {
                 }.getOrNull()
                 if (bioTry != null) return@withContext bioTry
             }
+            // Automatic /v1/nexus-stream fallback if /v1/biolab-chat returned HTTP 400 EMPTY_PROMPT
+            val streamFallbackBody = JSONObject().apply {
+                put("prompt", finalPrompt)
+                put("question", finalPrompt)
+                put("force_council", false)
+            }.toString()
+            val streamTry = runCatching {
+                executeAuthedCall("$cleanBase/v1/nexus-stream", secret, "POST", streamFallbackBody).use { sr ->
+                    val lines = sr.body?.string().orEmpty().lines()
+                    var fc: JSONObject? = null
+                    for (l in lines) {
+                        val o = runCatching { JSONObject(l) }.getOrNull() ?: continue
+                        if (o.optString("phase") == "FINAL_CARD") fc = o
+                    }
+                    if (fc != null) {
+                        val surf = fc.optJSONObject("surface")
+                        val head = surf?.optString("headline").orEmpty()
+                        val arr = surf?.optJSONArray("bullets") ?: JSONArray()
+                        val bul = (0 until arr.length()).joinToString("\n") { "• " + arr.optString(it) }
+                        val layers = fc.optJSONArray("deep_layers") ?: JSONArray()
+                        var deepMd = ""
+                        for (i in 0 until layers.length()) {
+                            val lo = layers.optJSONObject(i)
+                            if (lo?.optString("type") == "DEEP_ACCORDION") deepMd = lo.optString("markdown")
+                        }
+                        val comb = listOf(head, bul, deepMd).filter { it.isNotBlank() }.joinToString("\n\n")
+                        SynapseAiCleaner.cleanOutput(comb, allowCode, false) to friendlyModel(fc.optString("lead_model", model))
+                    } else null
+                }
+            }.getOrNull()
+            if (streamTry != null && streamTry.first.isNotBlank()) return@withContext streamTry
             return@withContext ("Gangguan (HTTP ${resp.code}): ${obj?.optString("error") ?: rawTxt.take(120)}" to "Info")
         }
     }
