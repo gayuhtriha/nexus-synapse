@@ -1,0 +1,8 @@
+{
+  "name": "Nexus Synapse",
+  "short_name": "Nexus Synapse",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#F9FAFB",
+  "theme_color": "#2563EB"
+}

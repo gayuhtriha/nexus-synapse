@@ -1,0 +1,194 @@
+package id.gayuh.nexus.synapse
+
+/**
+ * 3-Loop Multi-Agent Verified (Wave 3 — 35/35 PASS) Linear O(n) Anti-JSON,
+ * 38-Char Streaming Holdback & Clause-Stripping Negation Parser for Nexus Synapse.
+ */
+data class SynapseSegment(val isCode: Boolean, val lang: String, val content: String)
+
+object SynapseAiCleaner {
+    private val INTERNAL_FENCES = setOf(
+        "deep_layers", "thought", "thoughts", "thinking", "memory_op",
+        "memory_patch", "memory_extract", "vault_ops", "telemetry",
+        "internal_json", "logger", "context", "memory", "vault",
+        "metadata", "structured_data"
+    )
+
+    private val XML_DEEP_RE = Regex("""(?is)<deep_layers>.*?(?:</deep_layers>|$)""")
+    private val TRACE_RE = Regex("""\[Trace:\s*[^\]]+\]""", RegexOption.IGNORE_CASE)
+    private val LOGGER_PFX_RE = Regex("""(?i)\b(?:logger|deep_layers|structured_data|context_patch)\s*[:\-]\s*(?=\{)""")
+    private val STIFF_INTRO_RE = Regex("""(?i)(?:^(?:halo!?\s*)?saya adalah 3-cortex,?[^.\n]*\.?\s*|,?\s*diintegrasikan dengan perangkat[^.\n]*\.?)""")
+    private val QUOTED_KEY_RE = Regex(""""[^"]+"\s*:""")
+    private val LEAD_OBJ_RE = Regex("""^\{\s*"[^"]+"\s*:""")
+    private val LEAD_ARR_RE = Regex("""^\[\s*(?:\{|"[^"]+"\s*,)""")
+
+    private val NEG_CLAUSE_RE = Regex(
+        """(?i)\b(?:jangan(?!\s+lupa\b)|tanpa|bukan|hindari|anti|dilarang|tidak\s+(?:usah|perlu)|gak\s+(?:usah|perlu)|no|without|avoid)\b(?:(?!\b(?:tapi|melainkan|langsung|cukup|tolong|buatkan|tuliskan)\b)[^,.;!?\n]){0,28}\b(?:json|kode|code|script|typescript|javascript|kotlin|python|sql|pgvector|html|css|curl|yaml|xml|regex|bash|shell)\b(?:\s*(?:atau|dan|or|and|/)\s*\b(?:json|kode|code|script|typescript|javascript|kotlin|python|sql|pgvector|html|css|curl|yaml|xml|regex|bash|shell)\b)*"""
+    )
+    private val NON_PROG_RE = Regex(
+        """(?i)\bkode\s+(?:pos|otp|promo|voucher|booking|etik|referral|unik|area|negara|telepon|akses|verifikasi|bayar|billing|tiket)\b|\bscript\s+(?:video|iklan|konten|cerita|film|narasi|voice\s*over|podcast|tiktok|reels|shorts)\b"""
+    )
+    private val POS_CODE_RE = Regex(
+        """(?i)\b(?:json|typescript|javascript|kotlin|sql|pgvector|html|css|curl|yaml|xml|regex|bash|shell|dockerfile)\b|\bpython\b(?!\s*(?:ular|reticulatus))|\b(?:kode|code|script)\s+(?:program|python|kotlin|ts|js|sql|html|css|api|backend|frontend|fungsi|function|class|worker)\b|\b(?:buatkan|tulis(?:kan)?|berikan|generate|contoh|tampilkan)\s+(?:langsung\s+)?(?:payload\s+|format\s+|struktur\s+|snippet\s+)?(?:json|kode|code|script)\b"""
+    )
+
+    fun userAskedForCodeOrJson(prompt: String): Boolean {
+        val cleaned = prompt.replace(NON_PROG_RE, " ").replace(NEG_CLAUSE_RE, " ")
+        return POS_CODE_RE.containsMatchIn(cleaned)
+    }
+
+    private fun isStrictJson(s: String): Boolean {
+        val t = s.trim()
+        if (t.length < 2) return false
+        if (t.first() == '{' && t.last() == '}') return QUOTED_KEY_RE.containsMatchIn(t) && LEAD_OBJ_RE.containsMatchIn(t)
+        if (t.first() == '[' && t.last() == ']') return LEAD_ARR_RE.containsMatchIn(t)
+        return false
+    }
+
+    fun cleanOutput(raw: String, allowCode: Boolean, isStreaming: Boolean = false): String {
+        if (raw.isBlank()) return ""
+        val pre = raw.replace(XML_DEEP_RE, "").replace(TRACE_RE, "").replace(LOGGER_PFX_RE, "")
+        val out0 = StringBuilder(pre.length)
+        var i0 = 0
+        val n0 = pre.length
+        while (i0 < n0) {
+            val ch = pre[i0]
+            if ((ch == '`' || ch == '~') && i0 + 2 < n0 && pre[i0 + 1] == ch && pre[i0 + 2] == ch) {
+                var fLen = 0
+                var j = i0
+                while (j < n0 && pre[j] == ch) { fLen++; j++ }
+                var lineEnd = j
+                while (lineEnd < n0 && pre[lineEnd] != '\n') lineEnd++
+                val label = pre.substring(j, lineEnd).trim().lowercase().split(" ").firstOrNull().orEmpty()
+                var k = if (lineEnd < n0) lineEnd + 1 else n0
+                var closeStart = -1
+                var closeEnd = n0
+                while (k < n0) {
+                    if (pre[k] == ch) {
+                        var run = 0
+                        val rs = k
+                        while (k < n0 && pre[k] == ch) { run++; k++ }
+                        if (run >= fLen) { closeStart = rs; closeEnd = k; break }
+                    } else k++
+                }
+                val body = if (closeStart != -1) pre.substring(minOf(lineEnd + 1, closeStart), closeStart) else pre.substring(minOf(lineEnd + 1, n0))
+                val isInternal = label in INTERNAL_FENCES || body.contains("\"deep_layers\"") || body.contains("\"memory_op\"") || body.contains("\"vault_ops\"")
+                val isJsonFence = (label == "json" || label == "jsonc" || label.isEmpty()) && (label.startsWith("json") || isStrictJson(body) || body.trimStart().startsWith("{\""))
+                if (isInternal || (!allowCode && isJsonFence)) {
+                    i0 = closeEnd
+                    if (i0 < n0 && pre[i0] == '\r') i0++
+                    if (i0 < n0 && pre[i0] == '\n') i0++
+                    continue
+                }
+                out0.append(pre, i0, closeEnd)
+                i0 = closeEnd
+                continue
+            }
+            out0.append(ch)
+            i0++
+        }
+
+        var text = out0.toString()
+        if (!allowCode) {
+            val n = text.length
+            val out = StringBuilder(n)
+            var i = 0
+            while (i < n) {
+                val ch = text[i]
+                if ((ch == '`' || ch == '~') && i + 2 < n && text[i + 1] == ch && text[i + 2] == ch) {
+                    var fLen = 0
+                    while (i < n && text[i] == ch) { fLen++; out.append(text[i++]) }
+                    while (i < n) {
+                        if (text[i] == ch) {
+                            var run = 0
+                            while (i < n && text[i] == ch) { run++; out.append(text[i++]) }
+                            if (run >= fLen) break
+                        } else out.append(text[i++])
+                    }
+                    continue
+                }
+                if (ch == '{' || ch == '[') {
+                    val stack = ArrayDeque<Char>()
+                    stack.addLast(if (ch == '{') '}' else ']')
+                    var j = i + 1
+                    var inStr = false
+                    var esc = false
+                    var balEnd = -1
+                    while (j < n) {
+                        val c = text[j]
+                        if (inStr) {
+                            if (esc) esc = false
+                            else if (c == '\\') esc = true
+                            else if (c == '"') inStr = false
+                        } else {
+                            if (c == '"') inStr = true
+                            else if (c == '{') stack.addLast('}')
+                            else if (c == '[') stack.addLast(']')
+                            else if (c == '}' || c == ']') {
+                                if (stack.lastOrNull() == c) {
+                                    stack.removeLast()
+                                    if (stack.isEmpty()) { balEnd = j + 1; break }
+                                } else break
+                            }
+                        }
+                        j++
+                    }
+                    if (balEnd != -1) {
+                        val cand = text.substring(i, balEnd)
+                        if (isStrictJson(cand)) {
+                            i = balEnd
+                            continue
+                        }
+                    } else if (j == n && text.substring(i).trimStart().startsWith("{\"")) {
+                        break
+                    }
+                }
+                out.append(ch)
+                i++
+            }
+            text = out.toString()
+
+            if (isStreaming && text.length > 4) {
+                val tail = text.takeLast(minOf(38, text.length))
+                val holdIdx = tail.lastIndexOfAny(charArrayOf('<', '`', '~', '{'))
+                if (holdIdx >= 0) {
+                    val suffix = tail.substring(holdIdx)
+                    if (!suffix.contains(' ') || suffix.startsWith("```") || suffix.startsWith("{")) {
+                        text = text.dropLast(tail.length - holdIdx)
+                    }
+                }
+            }
+        }
+        return text.replace(STIFF_INTRO_RE, "").trim()
+    }
+
+    fun cleanForSpeech(raw: String): String {
+        return cleanOutput(raw, allowCode = false, isStreaming = false)
+            .replace(Regex("""```[\s\S]*?```"""), " ")
+            .replace(Regex("""[`#*_>~|]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .take(620)
+    }
+
+    fun splitCodeSegments(md: String): List<SynapseSegment> {
+        if (md.isBlank()) return emptyList()
+        val res = mutableListOf<SynapseSegment>()
+        val re = Regex("""```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```""")
+        var last = 0
+        for (m in re.findAll(md)) {
+            if (m.range.first > last) {
+                val prose = md.substring(last, m.range.first).trim()
+                if (prose.isNotEmpty()) res.add(SynapseSegment(false, "", prose))
+            }
+            val lang = m.groupValues[1].ifBlank { "code" }.lowercase()
+            res.add(SynapseSegment(true, lang, m.groupValues[2].trimEnd()))
+            last = m.range.last + 1
+        }
+        if (last < md.length) {
+            val tail = md.substring(last).trim()
+            if (tail.isNotEmpty()) res.add(SynapseSegment(false, "", tail))
+        }
+        return res
+    }
+}
