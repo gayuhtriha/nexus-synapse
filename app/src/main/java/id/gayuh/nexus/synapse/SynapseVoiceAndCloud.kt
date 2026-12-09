@@ -1,30 +1,15 @@
 package id.gayuh.nexus.synapse
 
-import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.net.Uri
-import android.os.Bundle
 import android.os.Environment
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import androidx.compose.runtime.Immutable
 import androidx.security.crypto.EncryptedFile
 import androidx.security.crypto.MasterKey
@@ -56,11 +41,37 @@ data class SynapseAttachment(
 )
 
 @Immutable
+data class SynapseR2Artifact(
+    val kind: String,
+    val fileName: String,
+    val mimeType: String,
+    val r2Key: String,
+    val downloadUrl: String,
+    val sizeKb: Int
+)
+
+@Immutable
 data class SynapseAskResult(
     val answer: String,
     val meta: String,
     val memoryBadge: String = "",
-    val visualBlocksJson: String = ""
+    val visualBlocksJson: String = "",
+    val artifactsJson: String = "",
+    val streamedSentencesCount: Int = 0
+)
+
+@Immutable
+data class ProactiveCoachPulse(
+    val id: String,
+    val slot: String,
+    val trendCode: String,
+    val trendBadge: String,
+    val readinessIndex: Int,
+    val metricDate: String,
+    val title: String,
+    val body: String,
+    val focusWindow: String,
+    val recommendedPrompt: String
 )
 
 @Immutable
@@ -80,179 +91,22 @@ data class VaultVectorItem(
     val id: String,
     val category: String,
     val title: String,
-    val summary: String
+    val summary: String,
+    val r2Key: String = "",
+    val artifacts: List<SynapseR2Artifact> = emptyList()
 )
 
 @Immutable
 data class VaultSnapshot(
     val summaryLine: String,
     val habits: List<VaultHabitItem>,
-    val vectors: List<VaultVectorItem>
+    val episodicVectors: List<VaultVectorItem>,
+    val biolabDailyVectors: List<VaultVectorItem>,
+    val biolabVectorizedDays: Int,
+    val proactiveCoach: ProactiveCoachPulse?
 )
 
-class SynapseMainLooperVoice(
-    private val context: Context,
-    private val onPartialCaption: (String) -> Unit,
-    private val onFinalSpoken: (String) -> Unit,
-    private val onStateChanged: (String) -> Unit
-) : TextToSpeech.OnInitListener {
-    private val appCtx = context.applicationContext
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private var recognizer: SpeechRecognizer? = null
-    private var tts: TextToSpeech? = TextToSpeech(appCtx, this)
-    private var receiverRegistered = false
-    private var lastListenTriggerElapsed = 0L
-
-    var continuousHandsFree: Boolean = true
-    var isPausedHold: Boolean = false
-
-    private val focusRequest: AudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-        )
-        .setOnAudioFocusChangeListener { change ->
-            if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-                stopAll()
-            }
-        }
-        .build()
-
-    private val noisyReceiver = object : BroadcastReceiver() {
-        override fun onReceive(ctx: Context?, intent: Intent?) {
-            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                stopAll()
-            }
-        }
-    }
-
-    init {
-        runCatching {
-            appCtx.registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
-            receiverRegistered = true
-        }
-    }
-
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale("id", "ID")
-            tts?.setSpeechRate(1.04f)
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    mainHandler.post { onStateChanged("SPEAKING") }
-                }
-
-                override fun onDone(utteranceId: String?) {
-                    mainHandler.post {
-                        runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
-                        onStateChanged("IDLE")
-                        if (utteranceId == "synapse_live_utt" && continuousHandsFree && !isPausedHold) {
-                            mainHandler.postDelayed({ if (!isPausedHold) startListening() }, 360L)
-                        }
-                    }
-                }
-
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    mainHandler.post {
-                        runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
-                        onStateChanged("IDLE")
-                    }
-                }
-            })
-        }
-    }
-
-    fun startListening() {
-        mainHandler.post {
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastListenTriggerElapsed < 220L) return@post
-            lastListenTriggerElapsed = now
-
-            isPausedHold = false
-            tts?.stop()
-            runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
-            mainHandler.removeCallbacksAndMessages(null)
-            runCatching { recognizer?.destroy() }
-            recognizer = null
-
-            if (!SpeechRecognizer.isRecognitionAvailable(appCtx)) {
-                onStateChanged("IDLE")
-                return@post
-            }
-            val sr = SpeechRecognizer.createSpeechRecognizer(appCtx)
-            recognizer = sr
-            sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) { onStateChanged("LISTENING") }
-                override fun onBeginningOfSpeech() { onStateChanged("LISTENING") }
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() { onStateChanged("THINKING") }
-                override fun onError(error: Int) { onStateChanged("IDLE") }
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                    if (p.isNotBlank()) onPartialCaption(p)
-                }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-                override fun onResults(results: Bundle?) {
-                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                    if (spoken.isNotEmpty()) {
-                        onStateChanged("THINKING")
-                        onFinalSpoken(spoken)
-                    } else {
-                        onStateChanged("IDLE")
-                    }
-                }
-            })
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            }
-            sr.startListening(intent)
-        }
-    }
-
-    fun speak(rawText: String, isLiveSession: Boolean) {
-        val clean = SynapseAiCleaner.cleanForSpeech(rawText)
-        if (clean.isEmpty()) return
-        mainHandler.post {
-            runCatching { audioManager.requestAudioFocus(focusRequest) }
-            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, if (isLiveSession) "synapse_live_utt" else "synapse_msg_utt")
-        }
-    }
-
-    fun stopAll() {
-        mainHandler.post {
-            isPausedHold = true
-            mainHandler.removeCallbacksAndMessages(null)
-            tts?.stop()
-            runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
-            runCatching { recognizer?.cancel() }
-            onStateChanged("IDLE")
-        }
-    }
-
-    fun shutdown() {
-        mainHandler.post {
-            mainHandler.removeCallbacksAndMessages(null)
-            if (receiverRegistered) {
-                runCatching { appCtx.unregisterReceiver(noisyReceiver) }
-                receiverRegistered = false
-            }
-            runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
-            runCatching { recognizer?.destroy() }
-            recognizer = null
-            runCatching { tts?.stop(); tts?.shutdown() }
-            tts = null
-        }
-    }
-}
-
-/** Non-blocking per-thread encrypted persistence on Dispatchers.IO with automatic v1.0 migration. */
+/** Non-blocking per-thread encrypted persistence on Dispatchers.IO with automatic v1.0 & v1.1 migration. */
 object SynapseThreadStore {
     private const val DIR_NAME = "synapse_threads_v11"
 
@@ -328,7 +182,8 @@ object SynapseThreadStore {
                                     text = mo.optString("t"),
                                     meta = mo.optString("m"),
                                     memoryBadge = mo.optString("mb"),
-                                    visualBlocksJson = mo.optString("vb")
+                                    visualBlocksJson = mo.optString("vb"),
+                                    artifactsJson = mo.optString("ar")
                                 )
                             )
                         }
@@ -340,7 +195,6 @@ object SynapseThreadStore {
             if (!loaded.isNullOrEmpty()) return@withContext loaded
         }
 
-        // Seamless migration from v1.0 single SharedPreferences string
         val legacyRaw = prefs.getString("saved_threads_v1", "").orEmpty()
         if (legacyRaw.isNotBlank()) {
             val migrated = runCatching {
@@ -368,7 +222,7 @@ object SynapseThreadStore {
 
     suspend fun saveThreadsAsync(context: Context, list: List<SynapseChatThread>, onlyThreadId: String? = null) = withContext(Dispatchers.IO) {
         val dir = File(context.filesDir, DIR_NAME).apply { mkdirs() }
-        val kept = list.take(35)
+        val kept = list.take(40)
         val idxArr = JSONArray()
         val validFileNames = mutableSetOf("index.json")
 
@@ -382,7 +236,7 @@ object SynapseThreadStore {
             })
             if (onlyThreadId == null || onlyThreadId == th.id || !File(dir, fName).exists()) {
                 val tArr = JSONArray()
-                th.turns.takeLast(50).forEach { m ->
+                th.turns.takeLast(55).forEach { m ->
                     tArr.put(JSONObject().apply {
                         put("id", m.id)
                         put("u", m.isUser)
@@ -390,6 +244,7 @@ object SynapseThreadStore {
                         put("m", m.meta)
                         if (m.memoryBadge.isNotBlank()) put("mb", m.memoryBadge)
                         if (m.visualBlocksJson.isNotBlank()) put("vb", m.visualBlocksJson)
+                        if (m.artifactsJson.isNotBlank()) put("ar", m.artifactsJson)
                     })
                 }
                 writeSecureText(context, File(dir, fName), tArr.toString())
@@ -458,7 +313,7 @@ object SynapsePdfExporter {
 
                 page.canvas.drawText(title.take(64).ifBlank { "Laporan Nexus Synapse" }, margin, y, titlePaint)
                 y += 18f
-                page.canvas.drawText("Nexus Synapse · ${meta.ifBlank { "3-Cortex Global Vector Memory" }}", margin, y, metaPaint)
+                page.canvas.drawText("Nexus Synapse v1.2 · ${meta.ifBlank { "3-Cortex Global Vector Memory" }}", margin, y, metaPaint)
                 y += 24f
 
                 val cleanLines = rawMarkdown.lines().map { SynapseMarkdownAst.stripMarkdownPlain(it) }
@@ -509,14 +364,30 @@ class SynapseCloudClient(private val context: Context) {
         private const val MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
         private val HABIT_META_RE = Regex("^(\\[PINNED]\\s*)?(?:\\[topik:([^\\]]+)]\\s*)?(?:\\[v(\\d+)]\\s*)?(.*)$", RegexOption.IGNORE_CASE)
 
+        /** Client-side Retired-Model Firewall: guarantees zero legacy retired model IDs ever leave the device. */
+        fun sanitizeClientModelId(raw: String): String {
+            val m = raw.trim().lowercase(Locale.US)
+            return when {
+                m.isEmpty() || m == "auto" -> "auto"
+                m == "council" -> "council"
+                m.contains("sonnet") || m.contains("opus") -> "claude-sonnet-5-5"
+                m.contains("claude") || m.contains("haiku") -> "claude-haiku-5-5"
+                m.contains("6.2") || m.contains("sol") || (m.startsWith("gpt-4") && !m.contains("mini")) -> "gpt-6.2-sol"
+                m.contains("gpt") || m.contains("luna") -> "gpt-6-luna"
+                m.contains("gemini") -> "gemini-3.5-flash-lite"
+                else -> "auto"
+            }
+        }
+
         fun friendlyModel(id: String): String = when {
-            id.contains("haiku") && id.contains("luna") -> "Micro-Council (Haiku + Luna)"
+            id.contains("haiku") && id.contains("luna") -> "Micro-Council (Haiku 5.5 × Luna)"
+            id.contains("sonnet") && id.contains("sol") -> "Sidang Sonnet 5.5 × GPT-6.2 Sol"
             id.contains("haiku") -> "Claude Haiku 5.5"
             id.contains("sonnet") -> "Claude Sonnet 5.5"
             id.contains("6.2-sol") -> "GPT-6.2 Sol"
             id.contains("luna") -> "GPT-6 Luna"
-            id.contains("gemini") -> "Gemini 3.5 Lite"
-            id.contains("llama") -> "Llama 3.3 70B"
+            id.contains("gemini") -> "Gemini 2.5 Flash-Lite (\$0)"
+            id.contains("llama") -> "Llama 3.3 70B (\$0)"
             else -> "3-Cortex Smart"
         }
 
@@ -526,15 +397,67 @@ class SynapseCloudClient(private val context: Context) {
                 val first = ops.optString(0)
                 val vMatch = Regex(":v(\\d+)").find(first)
                 val ver = vMatch?.groupValues?.getOrNull(1)
-                return if (ver != null) "Tersimpan di Memori Global · v$ver" else "Tersimpan di Memori Global"
+                return if (ver != null) "Memori Global · v$ver" else "Memori Global"
             }
-            return "Tersimpan di Memori Global"
+            return "Memori Global"
+        }
+
+        fun parseArtifactsList(rawJson: String): List<SynapseR2Artifact> {
+            if (rawJson.isBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(rawJson)
+                parseArtifactsJsonArray(arr)
+            }.getOrDefault(emptyList())
+        }
+
+        fun parseArtifactsJsonArray(arr: JSONArray?): List<SynapseR2Artifact> {
+            if (arr == null || arr.length() == 0) return emptyList()
+            val out = mutableListOf<SynapseR2Artifact>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val key = o.optString("r2Key").ifBlank { o.optString("r2_key") }
+                val dl = o.optString("downloadUrl").ifBlank { o.optString("download_url") }
+                if (key.isBlank() && dl.isBlank()) continue
+                out.add(
+                    SynapseR2Artifact(
+                        kind = o.optString("kind", "PDF_DOC"),
+                        fileName = o.optString("fileName").ifBlank { key.substringAfterLast('/').ifBlank { "dokumen_brankas.pdf" } },
+                        mimeType = o.optString("mimeType", "application/pdf"),
+                        r2Key = key,
+                        downloadUrl = dl,
+                        sizeKb = o.optInt("sizeKb", 1)
+                    )
+                )
+            }
+            return out
+        }
+
+        fun parseProactiveCoachJson(o: JSONObject?): ProactiveCoachPulse? {
+            if (o == null) return null
+            val title = o.optString("title")
+            val body = o.optString("body")
+            if (title.isBlank() && body.isBlank()) return null
+            return ProactiveCoachPulse(
+                id = o.optString("id"),
+                slot = o.optString("slot", "morning_focus"),
+                trendCode = o.optString("trend_code", "TREN_MODERAT_TERKENDALI"),
+                trendBadge = o.optString("trend_badge", "Stabil Moderat"),
+                readinessIndex = o.optInt("readiness_index", 75),
+                metricDate = o.optString("metric_date"),
+                title = title,
+                body = body,
+                focusWindow = o.optString("focus_window", "08:00–11:00 WIB"),
+                recommendedPrompt = o.optString(
+                    "recommended_chat_prompt",
+                    "Susun urutan prioritas fokus kerjaku pagi ini (08:00-11:30 WIB) berdasarkan tren kesiapan fisik dan topik proyek aktifku."
+                )
+            )
         }
     }
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(55, TimeUnit.SECONDS)
+        .readTimeout(65, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
     private var activeWs: WebSocket? = null
@@ -569,7 +492,6 @@ class SynapseCloudClient(private val context: Context) {
         })
     }
 
-    /** Dual-Auth Request Executor (Cancellable): tries X-Nexus-Signature HMAC first, falls back to X-Biolab-Token. */
     private suspend fun executeAuthedCallAsync(url: String, secret: String, method: String, rawBody: String?): Response {
         val media = "application/json; charset=utf-8".toMediaType()
         val ts = System.currentTimeMillis()
@@ -588,7 +510,74 @@ class SynapseCloudClient(private val context: Context) {
         return http.newCall(b2.build()).awaitCancellable()
     }
 
-    /** Immediately copies ephemeral content:// URI to internal cache on IO & supports mid-upload cancellation. */
+    /** Downloads an R2 Vault Document / PDF directly into MediaStore.Downloads/NexusSynapse in 1 tap. */
+    suspend fun downloadR2VaultFileToDownloads(
+        baseUrl: String,
+        secret: String,
+        r2Key: String,
+        signedDownloadUrl: String = "",
+        suggestedFileName: String = ""
+    ): Result<Pair<String, Uri>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanBase = baseUrl.trim().trimEnd('/')
+            val targetUrl = when {
+                r2Key.isNotBlank() -> "$cleanBase/v1/vault/file?key=${URLEncoder.encode(r2Key, "UTF-8")}"
+                signedDownloadUrl.startsWith("http") -> signedDownloadUrl
+                else -> error("Kunci berkas R2 tidak ditemukan.")
+            }
+
+            val resp = if (signedDownloadUrl.startsWith("http") && r2Key.isBlank()) {
+                http.newCall(Request.Builder().url(signedDownloadUrl).get().build()).awaitCancellable()
+            } else {
+                val r = executeAuthedCallAsync(targetUrl, secret, "GET", null)
+                if (!r.isSuccessful && signedDownloadUrl.startsWith("http")) {
+                    r.close()
+                    http.newCall(Request.Builder().url(signedDownloadUrl).get().build()).awaitCancellable()
+                } else r
+            }
+
+            resp.use { r ->
+                if (!r.isSuccessful) error("Gagal mengunduh dari Brankas R2 (HTTP ${r.code})")
+                val bytes = r.body?.bytes() ?: error("Isi dokumen R2 kosong.")
+                val rawName = suggestedFileName.ifBlank { r2Key.substringAfterLast('/') }.ifBlank { "Nexus_Vault_Dokumen.pdf" }
+                val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val mime = when {
+                    safeName.endsWith(".pdf", true) -> "application/pdf"
+                    safeName.endsWith(".png", true) -> "image/png"
+                    safeName.endsWith(".zip", true) -> "application/zip"
+                    else -> r.header("Content-Type") ?: "application/octet-stream"
+                }
+
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/NexusSynapse")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: error("Gagal menyiapkan ruang penyimpanan Unduhan.")
+                resolver.openOutputStream(uri)?.use { out -> out.write(bytes) }
+                    ?: error("Gagal menulis dokumen ke Unduhan.")
+                resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+                safeName to uri
+            }
+        }
+    }
+
+    suspend fun fetchProactiveCoach(baseUrl: String, secret: String, refresh: Boolean = false): Result<ProactiveCoachPulse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                require(secret.isNotBlank()) { "Kunci Cloud belum diatur." }
+                val q = if (refresh) "?refresh=1" else ""
+                executeAuthedCallAsync("${baseUrl.trim().trimEnd('/')}/v1/proactive-coach$q", secret, "GET", null).use { r ->
+                    if (!r.isSuccessful) error("HTTP ${r.code}")
+                    val o = JSONObject(r.body?.string().orEmpty())
+                    parseProactiveCoachJson(o) ?: error("Feed fokus belum tersedia.")
+                }
+            }
+        }
+
     suspend fun copyAndPrepareAttachment(uri: Uri, baseUrl: String, secret: String): SynapseAttachment = withContext(Dispatchers.IO) {
         val ioScope = this
         sweepOldSharedCache()
@@ -671,9 +660,11 @@ class SynapseCloudClient(private val context: Context) {
         requestPdfR2: Boolean,
         r2Key: String?,
         modality: String,
-        onStreamDelta: (String) -> Unit
+        onStreamDelta: (String) -> Unit,
+        onStreamSentence: ((String, Int) -> Unit)? = null
     ): SynapseAskResult = withContext(Dispatchers.IO) {
         val cleanBase = baseUrl.trim().trimEnd('/')
+        val safeModel = sanitizeClientModelId(model)
         val allowCode = SynapseAiCleaner.userAskedForCodeOrJson(question)
         val finalPrompt = if (gemSystemHint.isNotBlank()) "[$gemSystemHint]\n$question" else question
         val targetSurface = if (incognito) "incognito_zero_pii" else "nexus_synapse"
@@ -688,13 +679,13 @@ class SynapseCloudClient(private val context: Context) {
             }
         }
 
-        if (model == "council" || requestPdfR2) {
+        if (safeModel == "council" || requestPdfR2) {
             val body = JSONObject().apply {
                 put("prompt", finalPrompt)
-                put("force_council", model == "council")
+                put("force_council", safeModel == "council")
                 put("surface", targetSurface)
                 if (requestPdfR2) put("requested_artifacts", JSONArray().put("PDF"))
-                if (!r2Key.isNullOrBlank()) put("r2_object_key", r2Key)
+                if (!r2Key.isNullOrBlank()) put("r2_source_key", r2Key)
             }.toString()
             executeAuthedCallAsync("$cleanBase/v1/nexus-stream", secret, "POST", body).use { resp ->
                 val lines = resp.body?.string().orEmpty().lines()
@@ -716,17 +707,24 @@ class SynapseCloudClient(private val context: Context) {
                     val lo = layers.optJSONObject(i)
                     if (lo?.optString("type") == "DEEP_ACCORDION") deepMd = lo.optString("markdown")
                 }
+                val leadUsed = friendlyModel(finalCard.optString("lead_model", "gpt-6-luna"))
+                val criticUsed = friendlyModel(finalCard.optString("critic_model", "claude-haiku-5-5"))
+                val lat = finalCard.optLong("latency_ms", 0L).let { if (it > 0) " · ${it} ms" else "" }
+                val memBadge = if (incognito) "" else formatMemoryBadge(finalCard.optBoolean("memory_saved", false), finalCard.optJSONArray("memory_ops"))
+                val artArrStr = finalCard.optJSONArray("artifacts")?.toString().orEmpty()
                 val combined = listOf(head, bul, deepMd).filter { it.isNotBlank() }.joinToString("\n\n")
                 return@withContext SynapseAskResult(
                     answer = SynapseAiCleaner.cleanOutput(combined, allowCode, false),
-                    meta = "Sidang Sonnet 5.5 × GPT-6.2 Sol"
+                    meta = "Sidang $leadUsed × $criticUsed$lat",
+                    memoryBadge = memBadge,
+                    artifactsJson = artArrStr
                 )
             }
         }
 
         if (!incognito && r2Key.isNullOrBlank()) {
             val wsAttempt = runCatching {
-                streamViaWebSocket(cleanBase, secret, finalPrompt, model, modality, targetSurface, histArr, allowCode, onStreamDelta)
+                streamViaWebSocket(cleanBase, secret, finalPrompt, safeModel, modality, targetSurface, histArr, allowCode, onStreamDelta, onStreamSentence)
             }.getOrNull()
             if (wsAttempt != null && wsAttempt.answer.isNotBlank()) return@withContext wsAttempt
         }
@@ -735,12 +733,12 @@ class SynapseCloudClient(private val context: Context) {
             put("prompt", finalPrompt)
             put("question", finalPrompt)
             put("raw_question", finalPrompt)
-            put("preferred_model", model)
+            put("preferred_model", safeModel)
             put("history", histArr)
             put("unhinged", true)
             put("source", modality)
             put("surface", targetSurface)
-            if (!r2Key.isNullOrBlank()) put("extra_context", "R2_OBJECT_KEY=$r2Key")
+            if (!r2Key.isNullOrBlank()) put("r2_key", r2Key)
         }.toString()
 
         executeAuthedCallAsync("$cleanBase/v1/biolab-chat", secret, "POST", body).use { resp ->
@@ -748,7 +746,7 @@ class SynapseCloudClient(private val context: Context) {
             val obj = runCatching { JSONObject(rawTxt) }.getOrNull()
             if (resp.isSuccessful && obj != null && obj.optString("answer").isNotBlank()) {
                 val ans = SynapseAiCleaner.cleanOutput(obj.optString("answer"), allowCode, false)
-                val lead = friendlyModel(obj.optString("lead_model", model))
+                val lead = friendlyModel(obj.optString("lead_model", safeModel))
                 val cache = if (obj.optInt("cached_tokens", 0) > 0) " · Cache Hit" else ""
                 val lat = obj.optLong("latency_ms", 0L).let { if (it > 0) " · ${it} ms" else "" }
                 val memBadge = if (incognito) "" else formatMemoryBadge(obj.optBoolean("memory_saved", false), obj.optJSONArray("memory_ops"))
@@ -762,7 +760,7 @@ class SynapseCloudClient(private val context: Context) {
                     put("args", JSONObject().apply {
                         put("question", finalPrompt)
                         put("history", histArr)
-                        put("modelId", model)
+                        put("modelId", safeModel)
                         put("unhinged", true)
                     })
                 }.toString()
@@ -776,7 +774,7 @@ class SynapseCloudClient(private val context: Context) {
                         val bo = JSONObject(br.body?.string().orEmpty())
                         val ba = bo.optString("answer").ifBlank { bo.optString("message") }
                         if (br.isSuccessful && ba.isNotBlank()) {
-                            SynapseAskResult(SynapseAiCleaner.cleanOutput(ba, allowCode, false), friendlyModel(bo.optString("modelId", model)))
+                            SynapseAskResult(SynapseAiCleaner.cleanOutput(ba, allowCode, false), friendlyModel(bo.optString("modelId", safeModel)))
                         } else null
                     }
                 }.getOrNull()
@@ -799,7 +797,8 @@ class SynapseCloudClient(private val context: Context) {
         surface: String,
         histArr: JSONArray,
         allowCode: Boolean,
-        onStreamDelta: (String) -> Unit
+        onStreamDelta: (String) -> Unit,
+        onStreamSentence: ((String, Int) -> Unit)?
     ): SynapseAskResult? = suspendCancellableCoroutine { cont ->
         val ts = System.currentTimeMillis()
         val sig = hmacHex(secret, ts, "")
@@ -808,6 +807,7 @@ class SynapseCloudClient(private val context: Context) {
         val turnId = "nx_" + ts
         val rawBuf = StringBuilder()
         var nonShrinkingDisplay = ""
+        var streamedSentences = 0
         var finished = false
 
         val ws = http.newWebSocket(Request.Builder().url(wsUrl).build(), object : WebSocketListener() {
@@ -837,6 +837,14 @@ class SynapseCloudClient(private val context: Context) {
                             onStreamDelta(nonShrinkingDisplay)
                         }
                     }
+                    "TTS_SENTENCE" -> {
+                        val s = f.optString("sentence").ifBlank { f.optString("text") }.trim()
+                        val idx = f.optInt("index", streamedSentences)
+                        if (s.isNotBlank() && onStreamSentence != null) {
+                            streamedSentences++
+                            onStreamSentence(s, idx)
+                        }
+                    }
                     "TURN_DONE" -> if (!finished) {
                         finished = true
                         val ans = SynapseAiCleaner.cleanOutput(f.optString("answer").ifBlank { rawBuf.toString() }, allowCode, false)
@@ -847,7 +855,17 @@ class SynapseCloudClient(private val context: Context) {
                         val vb = f.optJSONArray("visual_blocks")?.toString().orEmpty()
                         webSocket.close(1000, "done")
                         if (activeWs === webSocket) activeWs = null
-                        if (cont.isActive) cont.resume(SynapseAskResult(ans, lead + cache + lat, memBadge, vb))
+                        if (cont.isActive) {
+                            cont.resume(
+                                SynapseAskResult(
+                                    answer = ans,
+                                    meta = lead + cache + lat,
+                                    memoryBadge = memBadge,
+                                    visualBlocksJson = vb,
+                                    streamedSentencesCount = streamedSentences
+                                )
+                            )
+                        }
                     }
                     "ERROR" -> if (!finished) {
                         finished = true
@@ -870,6 +888,41 @@ class SynapseCloudClient(private val context: Context) {
             if (activeWs === ws) activeWs = null
             ws.close(1000, "cancelled")
         }
+    }
+
+    private fun parseVaultVectorArray(arr: JSONArray?): List<VaultVectorItem> {
+        if (arr == null) return emptyList()
+        val list = mutableListOf<VaultVectorItem>()
+        for (i in 0 until arr.length()) {
+            val vo = arr.optJSONObject(i) ?: continue
+            val sum = vo.optString("distilled_summary")
+            if (sum.isBlank()) continue
+            val r2Key = vo.optString("r2_source_key")
+            val arts = parseArtifactsJsonArray(vo.optJSONArray("deliverable_manifest")).toMutableList()
+            if (arts.isEmpty() && r2Key.isNotBlank()) {
+                arts.add(
+                    SynapseR2Artifact(
+                        kind = "R2_FILE",
+                        fileName = r2Key.substringAfterLast('/'),
+                        mimeType = if (r2Key.endsWith(".pdf", true)) "application/pdf" else "application/octet-stream",
+                        r2Key = r2Key,
+                        downloadUrl = "",
+                        sizeKb = 1
+                    )
+                )
+            }
+            list.add(
+                VaultVectorItem(
+                    id = vo.optString("id"),
+                    category = vo.optString("category", "NOTE"),
+                    title = vo.optString("title", "Memori Vektor"),
+                    summary = sum,
+                    r2Key = r2Key,
+                    artifacts = arts
+                )
+            )
+        }
+        return list
     }
 
     suspend fun fetchVaultSnapshot(baseUrl: String, secret: String): Result<VaultSnapshot> = withContext(Dispatchers.IO) {
@@ -908,25 +961,26 @@ class SynapseCloudClient(private val context: Context) {
                     )
                 }
 
-                val vArr = o.optJSONArray("vault_items") ?: JSONArray()
-                val vectors = mutableListOf<VaultVectorItem>()
-                for (i in 0 until vArr.length()) {
-                    val vo = vArr.optJSONObject(i) ?: continue
-                    val sum = vo.optString("distilled_summary")
-                    if (sum.isBlank()) continue
-                    vectors.add(
-                        VaultVectorItem(
-                            id = vo.optString("id"),
-                            category = vo.optString("category", "NOTE"),
-                            title = vo.optString("title", "Memori Vektor"),
-                            summary = sum
-                        )
-                    )
-                }
+                val allVecs = parseVaultVectorArray(o.optJSONArray("vault_items"))
+                val epExplicit = parseVaultVectorArray(o.optJSONArray("episodic_vault_items"))
+                val bioExplicit = parseVaultVectorArray(o.optJSONArray("biolab_daily_vectors"))
 
-                val summary = "Anthropic: US$%.2f · OpenAI: US$%.2f · Cache Hit: %d%%\n%d Memori Kanon + %d Vektor 1024-d Aktif"
-                    .format(Locale.US, ant, oai, hit, habits.size, vectors.size)
-                VaultSnapshot(summary, habits, vectors)
+                val episodic = if (epExplicit.isNotEmpty()) epExplicit else allVecs.filter { it.category != "BIOLAB_REPORT" }
+                val biolabDaily = if (bioExplicit.isNotEmpty()) bioExplicit else allVecs.filter { it.category == "BIOLAB_REPORT" }
+                val bioDaysCount = o.optInt("biolab_vectorized_days", biolabDaily.size).coerceAtLeast(biolabDaily.size)
+                val coach = parseProactiveCoachJson(o.optJSONObject("proactive_coach_latest"))
+
+                val summary = "Anthropic: US$%.2f · OpenAI: US$%.2f · Cache Hit: %d%%\n%d Profil Kanon · %d Episodik · %d Hari Kesehatan Vektor"
+                    .format(Locale.US, ant, oai, hit, habits.size, episodic.size, bioDaysCount)
+
+                VaultSnapshot(
+                    summaryLine = summary,
+                    habits = habits,
+                    episodicVectors = episodic,
+                    biolabDailyVectors = biolabDaily,
+                    biolabVectorizedDays = bioDaysCount,
+                    proactiveCoach = coach
+                )
             }
         }
     }

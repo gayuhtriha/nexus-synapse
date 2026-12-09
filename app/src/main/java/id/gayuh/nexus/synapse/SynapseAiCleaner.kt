@@ -182,13 +182,13 @@ object SynapseAiCleaner {
     fun cleanForSpeech(raw: String): String {
         return cleanOutput(raw, allowCode = false, isStreaming = false)
             .replace(Regex("```[\\s\\S]*?```"), " ")
-            .replace(Regex("[`#*_>~|]"), " ")
+            .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+            .replace(Regex("[`#*_>~|✦•]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-            .take(620)
+            .take(1850)
     }
 
-    /** Extracts a crisp factual statement for Pin Memori without conversational fluff or raw Markdown markers. */
     fun extractPinFact(raw: String): String {
         val cleaned = cleanOutput(raw, allowCode = false, isStreaming = false)
             .replace(Regex("```[\\s\\S]*?```"), " ")
@@ -208,7 +208,6 @@ object SynapseAiCleaner {
         return finalFact.ifBlank { cleaned.lineSequence().firstOrNull().orEmpty().trim() }.take(260)
     }
 
-    /** Splits prose vs fenced code blocks, gracefully handling unclosed streaming code fences too. */
     fun splitCodeSegments(md: String): List<SynapseSegment> {
         if (md.isBlank()) return emptyList()
         val res = mutableListOf<SynapseSegment>()

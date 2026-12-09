@@ -25,6 +25,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Fetch Sherpa-ONNX v2.0.3 Android Runtime AAR
+        run: |
+          set -e
+          mkdir -p app/libs
+          curl -fsSL https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar -o app/libs/sherpa-onnx-2.0.3.aar
+          ls -lh app/libs/sherpa-onnx-2.0.3.aar
+
       - name: Configure Android SDK 35 & Build Tools
         run: |
           set -e
@@ -49,7 +56,7 @@ jobs:
           test -n "${APK_OUT}"
           SHORT_SHA="${GITHUB_SHA::7}"
           cp "${APK_OUT}" "dist_apk/Nexus-Synapse-latest.apk"
-          cp "${APK_OUT}" "dist_apk/Nexus-Synapse-v1.1.0-${SHORT_SHA}.apk"
+          cp "${APK_OUT}" "dist_apk/Nexus-Synapse-v1.2.0-${SHORT_SHA}.apk"
           ls -lh dist_apk/
 
       - name: Publish Direct .APK to GitHub Releases
@@ -58,19 +65,22 @@ jobs:
         run: |
           set -e
           TAG_NAME="latest"
+          VER_TAG="v1.2.0"
           SHORT_SHA="${GITHUB_SHA::7}"
           NOTE=$(git log -1 --pretty=%B | head -n 1)
 
           git tag -f "${TAG_NAME}" "${GITHUB_SHA}"
+          git tag -f "${VER_TAG}" "${GITHUB_SHA}"
           git push -f origin "${TAG_NAME}"
+          git push -f origin "${VER_TAG}"
 
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
-            gh release upload "${TAG_NAME}" "dist_apk/Nexus-Synapse-latest.apk" "dist_apk/Nexus-Synapse-v1.1.0-${SHORT_SHA}.apk" --clobber
-            gh release edit "${TAG_NAME}" --title "Nexus Synapse v1.1.0 (${SHORT_SHA})" --notes "Unduh langsung APK: Nexus-Synapse-latest.apk — ${NOTE}"
+            gh release upload "${TAG_NAME}" "dist_apk/Nexus-Synapse-latest.apk" "dist_apk/Nexus-Synapse-v1.2.0-${SHORT_SHA}.apk" --clobber
+            gh release edit "${TAG_NAME}" --title "Nexus Synapse v1.2.0 (${SHORT_SHA})" --notes "Unduh langsung APK: Nexus-Synapse-latest.apk — ${NOTE}"
           else
             gh release create "${TAG_NAME}" \
               "dist_apk/Nexus-Synapse-latest.apk" \
-              "dist_apk/Nexus-Synapse-v1.1.0-${SHORT_SHA}.apk" \
-              --title "Nexus Synapse v1.1.0 (${SHORT_SHA})" \
+              "dist_apk/Nexus-Synapse-v1.2.0-${SHORT_SHA}.apk" \
+              --title "Nexus Synapse v1.2.0 (${SHORT_SHA})" \
               --notes "Unduh langsung APK: Nexus-Synapse-latest.apk — ${NOTE}"
           fi
