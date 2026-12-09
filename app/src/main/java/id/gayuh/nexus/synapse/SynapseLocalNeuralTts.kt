@@ -5,8 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioAttributes
-import android.media.AudioFormat
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
@@ -26,6 +26,7 @@ import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
@@ -34,9 +35,9 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -55,8 +56,6 @@ data class SttSpokenPayload(
 
 /**
  * Context-Aware Bilingual (Indonesian + English Physiology/Engineering) N-Best STT Re-Ranker & Homophone Repair.
- * Solves Android monolingual id-ID SpeechRecognizer mishearing 'heart rate' as 'headset', 'sleep debt' as 'slip dep',
- * 'off-wrist' as 'of ris', 'readiness' as 'redines', 'deep work' as 'dip wok', 'HRV' as 'hrp/ha er ve', etc.
  */
 object SynapseSttBilingualCorrector {
     private val BIO_TECH_CONTEXT_RE = Regex(
@@ -79,14 +78,12 @@ object SynapseSttBilingualCorrector {
         val hasBioCtx = BIO_TECH_CONTEXT_RE.containsMatchIn(s)
         val hasAudioCtx = AUDIO_HEADSET_CONTEXT_RE.containsMatchIn(s)
 
-        // Fix 'headset' / 'hedset' / 'hetset' / 'hatret' / 'hard rate' when speaking about heart rate / watch physiological data
         if (!hasAudioCtx && (hasBioCtx || Regex("(?i)\\b(pola|data|angka|rata-rata|sensor|detak|ukur|baca|rekam|turun|naik|zona)\\s+headset\\b").containsMatchIn(s))) {
             s = s.replace(Regex("(?i)\\b(?:headset|hedset|hetset|hatret|hart\\s*ret|hard\\s*rate)\\b"), "heart rate")
         } else {
             s = s.replace(Regex("(?i)\\b(?:hatret|hart\\s*ret|hard\\s*rate)\\b"), "heart rate")
         }
 
-        // Common bilingual physiology & engineering phonetic repairs in Indonesian STT
         s = s.replace(Regex("(?i)\\b(?:ha\\s*er\\s*ve|ha\\s*er\\s*vi|h\\s*r\\s*v|hrp)\\b"), "HRV")
         s = s.replace(Regex("(?i)\\b(?:er\\s*ha\\s*er|r\\s*h\\s*r)\\b"), "RHR")
         s = s.replace(Regex("(?i)\\b(?:slip\\s*dep|slip\\s*dek|sleep\\s*dep)\\b"), "sleep debt")
@@ -138,11 +135,23 @@ object SynapseSttBilingualCorrector {
     }
 }
 
+private data class TarDeferredLink(
+    val linkFile: File,
+    val targetName: String,
+    val isSymbolic: Boolean
+)
+
 /**
- * Dual-Engine Local On-Device Neural TTS & Voice Stage Controller ($0 / 0 Cloud API Tokens) — v1.2.1:
- *  - Eliminates mid-answer TTS cutoff via Main-Looper serialized atomic utterance accounting (`queuedSysUtterances` vs `completedSysUtterances` + `lastQueuedSysUtteranceId`).
- *  - Prevents transient notification pings from interrupting speech (`AUDIOFOCUS_LOSS` only; ignores `MAY_DUCK` / transient pings).
- *  - Integrates 5-best bilingual Indonesian + English `SynapseSttBilingualCorrector` + natural 2.2s pause tolerance.
+ * Dual-Engine Local On-Device Neural TTS & Voice Stage Controller ($0 / 0 Cloud API Tokens) — v1.3.0 Total Fix:
+ *  1. Routes Sherpa-ONNX AudioTrack to universal `AudioAttributes.USAGE_MEDIA` (`STREAM_MUSIC`) + `ENCODING_PCM_16BIT`
+ *     at exact native model sample rate (`22050 Hz`) with smart peak-normalization boost (-0.9 dBFS) — zero OEM
+ *     Assistant-stream muting and zero fractional PCM_FLOAT HAL rejection.
+ *  2. Symlink & hardlink-aware `.tar.bz2` extractor for `espeak-ng-data` + automatic self-test probe on load
+ *     (`generate("halo", 0, 1.0f)`) so previously corrupted 0-byte `espeak-ng-data` installs are detected immediately.
+ *  3. Deadlock-free single-turn `Channel` actor replacing `if (onnxWorkerActive) return` so `Uji Suara Lokal` and
+ *     barge-in never lock up `activeTurnId`.
+ *  4. True per-sentence seamless fallback to `sysTts` (Offline Neural System Voice) if ONNX ever yields 0 samples or
+ *     AudioTrack fails — guaranteeing audible voice output 100% of the time.
  */
 class SynapseDualNeuralVoiceEngine(
     context: Context,
@@ -163,6 +172,7 @@ class SynapseDualNeuralVoiceEngine(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val onnxSynthLock = Any()
 
     private var recognizer: SpeechRecognizer? = null
     private var sysTts: TextToSpeech? = TextToSpeech(appCtx, this)
@@ -171,12 +181,17 @@ class SynapseDualNeuralVoiceEngine(
     private var lastListenTriggerElapsed = 0L
 
     @Volatile private var sherpaTts: OfflineTts? = null
+    @Volatile private var onnxVerifiedWorking: Boolean = false
+    @Volatile var onnxNeedsRepair: Boolean = false
+        private set
+    @Volatile var lastDiagnostics: String = "Memeriksa runtime suara neural lokal..."
+        private set
+
     @Volatile private var activeAudioTrack: AudioTrack? = null
     private val synthToken = AtomicInteger(0)
-    private val onnxQueue = ConcurrentLinkedQueue<Pair<String, Boolean>>()
-    @Volatile private var onnxWorkerActive = false
+    private var activeOnnxJob: Job? = null
+    private var activeOnnxChannel: Channel<Pair<String, Boolean>>? = null
 
-    // Exact Utterance Queue Accounting serialized on mainHandler (100% eliminates mid-answer TTS cutoff!)
     private val utteranceSeq = AtomicInteger(0)
     private val queuedSysUtterances = AtomicInteger(0)
     private val completedSysUtterances = AtomicInteger(0)
@@ -188,9 +203,19 @@ class SynapseDualNeuralVoiceEngine(
     @Volatile private var activeTurnId: String? = null
     private var sysPulseJob: Job? = null
 
+    var onEngineDiagnosticsChanged: ((String, Boolean) -> Unit)? = null
+
     var continuousHandsFree: Boolean = true
     var isPausedHold: Boolean = false
     var preferOnnxEngine: Boolean = true
+        set(value) {
+            field = value
+            if (value && (sherpaTts == null || !onnxVerifiedWorking)) {
+                engineScope.launch { tryLoadAndVerifyInstalledOnnxModel() }
+            } else {
+                publishDiagnostics(lastDiagnostics)
+            }
+        }
     var speechRate: Float = 1.04f
         set(value) {
             field = value.coerceIn(0.80f, 1.40f)
@@ -208,14 +233,14 @@ class SynapseDualNeuralVoiceEngine(
         .readTimeout(180, TimeUnit.SECONDS)
         .build()
 
-    // Only stop speech on permanent AUDIOFOCUS_LOSS (e.g. phone call), NEVER on transient notification pings!
+    // Standard USAGE_MEDIA + CONTENT_TYPE_SPEECH guarantees Audible Media Stream across all OEM Android ROMs!
+    private val playbackAudioAttrs: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
     private val focusRequest: AudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-        )
+        .setAudioAttributes(playbackAudioAttrs)
         .setOnAudioFocusChangeListener { change ->
             if (change == AudioManager.AUDIOFOCUS_LOSS) {
                 stopAll()
@@ -237,8 +262,14 @@ class SynapseDualNeuralVoiceEngine(
             receiverRegistered = true
         }
         engineScope.launch {
-            tryLoadInstalledOnnxModel()
+            tryLoadAndVerifyInstalledOnnxModel()
         }
+    }
+
+    private fun publishDiagnostics(msg: String) {
+        lastDiagnostics = msg
+        val ready = onnxVerifiedWorking && sherpaTts != null
+        mainHandler.post { onEngineDiagnosticsChanged?.invoke(msg, ready) }
     }
 
     private fun modelRootDir(): File = File(appCtx.filesDir, MODEL_FOLDER)
@@ -255,8 +286,10 @@ class SynapseDualNeuralVoiceEngine(
 
     fun isOnnxModelInstalled(): Boolean = locateModelFiles() != null
 
+    fun isOnnxVerifiedReady(): Boolean = sherpaTts != null && onnxVerifiedWorking && !onnxNeedsRepair
+
     fun activeEngineBadge(): String {
-        return if (preferOnnxEngine && sherpaTts != null) {
+        return if (preferOnnxEngine && isOnnxVerifiedReady()) {
             "ONNX Neural VITS Lokal (\$0)"
         } else {
             val v = runCatching { sysTts?.voice }.getOrNull()
@@ -265,39 +298,96 @@ class SynapseDualNeuralVoiceEngine(
         }
     }
 
-    @Synchronized
-    private fun tryLoadInstalledOnnxModel(): Boolean {
-        val files = locateModelFiles() ?: return false
-        if (sherpaTts != null) return true
-        return runCatching {
-            val vits = OfflineTtsVitsModelConfig().apply {
-                model = files.first.absolutePath
-                tokens = files.second.absolutePath
-                dataDir = files.third.absolutePath
-                noiseScale = 0.667f
-                noiseScaleW = 0.8f
-                lengthScale = 1.0f
+    /**
+     * Loads the ONNX model AND runs a real 1-word PCM verification probe (`generate("halo", 0, 1.0f)`).
+     * If an older archive extraction left 0-byte broken symlink files in `espeak-ng-data` or 0 PCM samples,
+     * marks `onnxNeedsRepair = true` and seamlessly routes speech to `sysTts` so audio is NEVER silent!
+     */
+    fun tryLoadAndVerifyInstalledOnnxModel(): Boolean {
+        synchronized(onnxSynthLock) {
+            val files = locateModelFiles()
+            if (files == null) {
+                onnxVerifiedWorking = false
+                onnxNeedsRepair = false
+                publishDiagnostics("Paket .ONNX belum diunduh — aktif memakai Suara Neural Sistem (\$0).")
+                return false
             }
-            val modelCfg = OfflineTtsModelConfig().apply {
-                this.vits = vits
-                numThreads = 2
-                debug = false
-                provider = "cpu"
+
+            // Detect 0-byte corrupted symlink files inside espeak-ng-data/lang or espeak-ng-data/voices from older v1.2.x extraction
+            val espeakDir = files.third
+            val criticalPhondata = File(espeakDir, "phondata")
+            val zeroByteLinks = espeakDir.walkTopDown()
+                .filter { it.isFile && it.length() == 0L && (it.path.contains("/lang/") || it.path.contains("/voices/")) }
+                .count()
+
+            if (!criticalPhondata.exists() || criticalPhondata.length() < 1024L || zeroByteLinks > 0) {
+                runCatching { sherpaTts?.release() }
+                sherpaTts = null
+                onnxVerifiedWorking = false
+                onnxNeedsRepair = true
+                publishDiagnostics("Terdeteksi $zeroByteLinks berkas fonem 0-byte dari instalasi lama — ketuk Perbaiki Paket .ONNX (sementara otomatis memakai Suara Neural Sistem).")
+                return false
             }
-            val cfg = OfflineTtsConfig().apply {
-                this.model = modelCfg
-                maxNumSentences = 2
-                silenceScale = 0.82f
+
+            if (sherpaTts != null && onnxVerifiedWorking) return true
+
+            return runCatching {
+                runCatching { sherpaTts?.release() }
+                sherpaTts = null
+
+                val vits = OfflineTtsVitsModelConfig().apply {
+                    model = files.first.absolutePath
+                    tokens = files.second.absolutePath
+                    dataDir = files.third.absolutePath
+                    noiseScale = 0.667f
+                    noiseScaleW = 0.8f
+                    lengthScale = 1.0f
+                }
+                val modelCfg = OfflineTtsModelConfig().apply {
+                    this.vits = vits
+                    numThreads = 2
+                    debug = false
+                    provider = "cpu"
+                }
+                val cfg = OfflineTtsConfig().apply {
+                    this.model = modelCfg
+                    maxNumSentences = 1
+                    silenceScale = 0.78f
+                }
+                val loaded = OfflineTts(null, cfg)
+                val probe = loaded.generate("halo", 0, 1.0f)
+                var probePeak = 0f
+                for (s in probe.samples) {
+                    val a = abs(s)
+                    if (a > probePeak) probePeak = a
+                }
+                if (probe.samples.size < 160 || probePeak < 0.0005f) {
+                    runCatching { loaded.release() }
+                    onnxVerifiedWorking = false
+                    onnxNeedsRepair = true
+                    publishDiagnostics("Uji fonem ONNX menghasilkan 0 sampel — ketuk Perbaiki Paket .ONNX (otomatis fallback ke Suara Neural Sistem).")
+                    false
+                } else {
+                    sherpaTts = loaded
+                    onnxVerifiedWorking = true
+                    onnxNeedsRepair = false
+                    publishDiagnostics("ONNX Piper VITS Terverifikasi (${probe.sampleRate} Hz · PCM-16 Media Stream · Uji ${probe.samples.size} sampel OK).")
+                    true
+                }
+            }.getOrElse { err ->
+                onnxVerifiedWorking = false
+                onnxNeedsRepair = true
+                publishDiagnostics("Runtime ONNX gagal dimuat (${err.message?.take(60)}) — otomatis memakai Suara Neural Sistem.")
+                false
             }
-            sherpaTts = OfflineTts(null, cfg)
-            true
-        }.getOrDefault(false)
+        }
     }
 
     fun downloadIndonesianOnnxModel(
         onProgress: (Int, String) -> Unit,
         onDone: (Boolean, String) -> Unit
     ) {
+        stopAll()
         engineScope.launch {
             try {
                 mainHandler.post { onProgress(1, "Menghubungi repositori model suara neural Bahasa Indonesia...") }
@@ -314,13 +404,13 @@ class SynapseDualNeuralVoiceEngine(
 
                     body.byteStream().use { input ->
                         FileOutputStream(tmpArchive).use { out ->
-                            val buf = ByteArray(16 * 1024)
+                            val buf = ByteArray(32 * 1024)
                             while (true) {
                                 val r = input.read(buf)
                                 if (r == -1) break
                                 out.write(buf, 0, r)
                                 downloaded += r
-                                val pct = ((downloaded * 82L) / total).toInt().coerceIn(1, 82)
+                                val pct = ((downloaded * 80L) / total).toInt().coerceIn(1, 80)
                                 if (pct != lastPct) {
                                     lastPct = pct
                                     val mb = downloaded / (1024 * 1024)
@@ -331,12 +421,17 @@ class SynapseDualNeuralVoiceEngine(
                     }
                 }
 
-                mainHandler.post { onProgress(85, "Mengekstrak model neural .onnx & fonem espeak-ng lokal...") }
-                val destRoot = modelRootDir().apply {
-                    if (exists()) deleteRecursively()
-                    mkdirs()
+                mainHandler.post { onProgress(84, "Mengekstrak model .onnx & menautkan kamus fonem espeak-ng utuh...") }
+                val destRoot = modelRootDir()
+                synchronized(onnxSynthLock) {
+                    runCatching { sherpaTts?.release() }
+                    sherpaTts = null
+                    onnxVerifiedWorking = false
+                    if (destRoot.exists()) destRoot.deleteRecursively()
+                    destRoot.mkdirs()
                 }
                 val canonicalRoot = destRoot.canonicalPath + File.separator
+                val deferredLinks = mutableListOf<TarDeferredLink>()
 
                 BufferedInputStream(tmpArchive.inputStream(), 32 * 1024).use { bis ->
                     BZip2CompressorInputStream(bis).use { bzis ->
@@ -348,16 +443,27 @@ class SynapseDualNeuralVoiceEngine(
                                 if (!canonOut.startsWith(canonicalRoot)) {
                                     throw SecurityException("Jalur arsip tidak valid")
                                 }
-                                if (entry.isDirectory) {
-                                    outFile.mkdirs()
-                                } else {
-                                    outFile.parentFile?.mkdirs()
-                                    FileOutputStream(outFile).use { fos ->
-                                        val buf = ByteArray(16 * 1024)
-                                        while (true) {
-                                            val r = tis.read(buf)
-                                            if (r == -1) break
-                                            fos.write(buf, 0, r)
+                                when {
+                                    entry.isDirectory -> outFile.mkdirs()
+                                    entry.isSymbolicLink || entry.isLink -> {
+                                        outFile.parentFile?.mkdirs()
+                                        deferredLinks.add(
+                                            TarDeferredLink(
+                                                linkFile = outFile,
+                                                targetName = entry.linkName.orEmpty(),
+                                                isSymbolic = entry.isSymbolicLink
+                                            )
+                                        )
+                                    }
+                                    else -> {
+                                        outFile.parentFile?.mkdirs()
+                                        FileOutputStream(outFile).use { fos ->
+                                            val buf = ByteArray(16 * 1024)
+                                            while (true) {
+                                                val r = tis.read(buf)
+                                                if (r == -1) break
+                                                fos.write(buf, 0, r)
+                                            }
                                         }
                                     }
                                 }
@@ -366,24 +472,42 @@ class SynapseDualNeuralVoiceEngine(
                         }
                     }
                 }
+
+                // Resolve all tar symlinks & hardlinks by copying real target bytes so espeak-ng-data has 0 broken files!
+                for (lnk in deferredLinks) {
+                    if (lnk.targetName.isBlank()) continue
+                    val targetFile = if (lnk.isSymbolic) {
+                        File(lnk.linkFile.parentFile ?: destRoot, lnk.targetName)
+                    } else {
+                        File(destRoot, lnk.targetName)
+                    }
+                    val canonTarget = runCatching { targetFile.canonicalPath }.getOrNull() ?: continue
+                    if (canonTarget.startsWith(canonicalRoot) && targetFile.exists()) {
+                        runCatching {
+                            if (targetFile.isDirectory) {
+                                targetFile.copyRecursively(lnk.linkFile, overwrite = true)
+                            } else {
+                                targetFile.copyTo(lnk.linkFile, overwrite = true)
+                            }
+                        }
+                    }
+                }
                 runCatching { tmpArchive.delete() }
 
-                mainHandler.post { onProgress(96, "Menginisialisasi mesin Sherpa-ONNX lokal...") }
-                runCatching { sherpaTts?.release() }
-                sherpaTts = null
-                val ok = tryLoadInstalledOnnxModel()
+                mainHandler.post { onProgress(95, "Memverifikasi gelombang PCM suara Sherpa-ONNX lokal...") }
+                val ok = tryLoadAndVerifyInstalledOnnxModel()
                 mainHandler.post {
                     if (ok) {
-                        onProgress(100, "Mesin ONNX Neural VITS Bahasa Indonesia aktif!")
-                        onDone(true, "Model suara neural .onnx Bahasa Indonesia siap digunakan 100% offline.")
+                        onProgress(100, "Mesin ONNX Neural VITS Bahasa Indonesia aktif & terverifikasi!")
+                        onDone(true, "Suara neural .onnx Bahasa Indonesia terverifikasi dan siap digunakan 100% offline!")
                     } else {
-                        onDone(false, "Berkas terunduh tetapi gagal memuat runtime ONNX; fallback sistem aktif.")
+                        onDone(false, lastDiagnostics)
                     }
                 }
             } catch (e: Throwable) {
-                mainHandler.post {
-                    onDone(false, "Gagal memasang model ONNX: ${e.message}")
-                }
+                val msg = "Gagal memasang model ONNX: ${e.message}"
+                publishDiagnostics(msg)
+                mainHandler.post { onDone(false, msg) }
             }
         }
     }
@@ -391,10 +515,13 @@ class SynapseDualNeuralVoiceEngine(
     fun deleteIndonesianOnnxModel() {
         stopAll()
         engineScope.launch {
-            synchronized(this@SynapseDualNeuralVoiceEngine) {
+            synchronized(onnxSynthLock) {
                 runCatching { sherpaTts?.release() }
                 sherpaTts = null
+                onnxVerifiedWorking = false
+                onnxNeedsRepair = false
                 runCatching { modelRootDir().deleteRecursively() }
+                publishDiagnostics("Paket .ONNX dihapus — aktif memakai Suara Neural Offline Sistem (\$0).")
             }
         }
     }
@@ -402,6 +529,7 @@ class SynapseDualNeuralVoiceEngine(
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             sysTtsReady = true
+            runCatching { sysTts?.setAudioAttributes(playbackAudioAttrs) }
             sysTts?.language = Locale("id", "ID")
             sysTts?.setSpeechRate(speechRate)
             sysTts?.setPitch(speechPitch)
@@ -420,7 +548,6 @@ class SynapseDualNeuralVoiceEngine(
                         val doneCount = completedSysUtterances.incrementAndGet()
                         val totalQueued = queuedSysUtterances.get()
                         val expectedLastId = lastQueuedSysUtteranceId
-                        // CRITICAL FIX: Only finish when server stream has closed AND the VERY LAST queued utterance finished playing!
                         val allSentencesPlayed = !streamReceivingSentences &&
                             totalQueued > 0 &&
                             (utteranceId == expectedLastId || doneCount >= totalQueued)
@@ -460,6 +587,8 @@ class SynapseDualNeuralVoiceEngine(
     }
 
     private fun enqueueSysTtsChunkOnMain(chunkText: String, flushFirst: Boolean) {
+        runCatching { audioManager.requestAudioFocus(focusRequest) }
+        runCatching { sysTts?.setAudioAttributes(playbackAudioAttrs) }
         val uId = "syn_utt_" + utteranceSeq.incrementAndGet()
         if (flushFirst) {
             queuedSysUtterances.set(1)
@@ -468,8 +597,12 @@ class SynapseDualNeuralVoiceEngine(
             queuedSysUtterances.incrementAndGet()
         }
         lastQueuedSysUtteranceId = uId
+        val params = Bundle().apply {
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        }
         val mode = if (flushFirst) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-        sysTts?.speak(chunkText, mode, null, uId)
+        sysTts?.speak(chunkText, mode, params, uId)
     }
 
     private fun autoBindBestOfflineIndonesianVoice() {
@@ -620,7 +753,6 @@ class SynapseDualNeuralVoiceEngine(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "id-ID")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                // Natural 2.2s pause breathing room so STT doesn't cut off mid-sentence
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
@@ -633,7 +765,7 @@ class SynapseDualNeuralVoiceEngine(
         }
     }
 
-    private fun useOnnxNow(): Boolean = preferOnnxEngine && sherpaTts != null
+    private fun useOnnxNow(): Boolean = preferOnnxEngine && isOnnxVerifiedReady()
 
     fun speakFullTurn(
         turnId: String?,
@@ -642,7 +774,8 @@ class SynapseDualNeuralVoiceEngine(
         autoListenFollowUp: Boolean = false
     ) {
         mainHandler.post {
-            if (turnId != null && turnId == activeTurnId) {
+            // For chat turn toggle buttons, tapping an actively speaking turn stops it; for "tts_test", always play fresh!
+            if (turnId != null && turnId != "tts_test" && turnId == activeTurnId) {
                 stopAll()
                 return@post
             }
@@ -659,12 +792,16 @@ class SynapseDualNeuralVoiceEngine(
             val sentences = splitIntoNaturalSentences(clean)
             if (useOnnxNow()) {
                 val myToken = synthToken.incrementAndGet()
+                val chan = startNewOnnxSessionOnMain(myToken, turnId)
                 sentences.forEachIndexed { idx, s ->
-                    onnxQueue.add(s to (idx == sentences.lastIndex))
+                    chan.trySend(s to (idx == sentences.lastIndex))
                 }
-                launchOnnxQueueDrain(myToken)
+                chan.close()
             } else {
-                runCatching { audioManager.requestAudioFocus(focusRequest) }
+                // If user prioritized ONNX and files exist on disk, try lazy load in background for next turn while speaking immediately via sysTts!
+                if (preferOnnxEngine && sherpaTts == null && isOnnxModelInstalled() && !onnxNeedsRepair) {
+                    engineScope.launch { tryLoadAndVerifyInstalledOnnxModel() }
+                }
                 sysTts?.setSpeechRate(speechRate)
                 sysTts?.setPitch(speechPitch)
                 sentences.forEachIndexed { idx, s ->
@@ -697,12 +834,15 @@ class SynapseDualNeuralVoiceEngine(
             }
 
             if (useOnnxNow()) {
-                val token = if (isNewStreamTurn) synthToken.incrementAndGet() else synthToken.get()
-                subChunks.forEach { ch -> onnxQueue.add(ch to false) }
-                launchOnnxQueueDrain(token)
+                val chan = if (isNewStreamTurn || activeOnnxChannel == null) {
+                    val myToken = synthToken.incrementAndGet()
+                    startNewOnnxSessionOnMain(myToken, turnId)
+                } else {
+                    activeOnnxChannel!!
+                }
+                subChunks.forEach { ch -> chan.trySend(ch to false) }
             } else {
                 if (isNewStreamTurn || queuedSysUtterances.get() == 0) {
-                    runCatching { audioManager.requestAudioFocus(focusRequest) }
                     sysTts?.setSpeechRate(speechRate)
                     sysTts?.setPitch(speechPitch)
                 }
@@ -714,10 +854,6 @@ class SynapseDualNeuralVoiceEngine(
         }
     }
 
-    /**
-     * Marks server token streaming finished on the exact same Main-Looper FIFO queue as `enqueueStreamSentence`
-     * so every single queued `TTS_SENTENCE` chunk plays all the way to the last syllable without cutoff!
-     */
     fun markStreamComplete(
         turnId: String?,
         fullAnswer: String,
@@ -729,19 +865,27 @@ class SynapseDualNeuralVoiceEngine(
                 pendingAutoListenAfterSpeak = true
             }
 
-            if (useOnnxNow()) {
-                if (onnxQueue.isEmpty() && !onnxWorkerActive) {
-                    val fallbackClean = SynapseAiCleaner.cleanForSpeech(fullAnswer)
-                    splitIntoNaturalSentences(fallbackClean).forEach { onnxQueue.add(it to false) }
-                }
+            if (useOnnxNow() && activeOnnxChannel != null) {
                 streamReceivingSentences = false
-                onnxQueue.add("" to true)
-                launchOnnxQueueDrain(synthToken.get())
+                activeOnnxChannel?.trySend("" to true)
+                activeOnnxChannel?.close()
+            } else if (useOnnxNow() && activeOnnxJob == null) {
+                val fallbackClean = SynapseAiCleaner.cleanForSpeech(fullAnswer)
+                streamReceivingSentences = false
+                if (fallbackClean.isNotBlank()) {
+                    val myToken = synthToken.incrementAndGet()
+                    setSpeakingTurn(turnId)
+                    val chan = startNewOnnxSessionOnMain(myToken, turnId)
+                    val parts = splitIntoNaturalSentences(fallbackClean)
+                    parts.forEachIndexed { idx, ch -> chan.trySend(ch to (idx == parts.lastIndex)) }
+                    chan.close()
+                } else {
+                    finishSpeakingAndMaybeAutoListen()
+                }
             } else {
                 if (queuedSysUtterances.get() == 0) {
                     val fallbackClean = SynapseAiCleaner.cleanForSpeech(fullAnswer)
                     if (fallbackClean.isNotBlank()) {
-                        runCatching { audioManager.requestAudioFocus(focusRequest) }
                         sysTts?.setSpeechRate(speechRate)
                         sysTts?.setPitch(speechPitch)
                         setSpeakingTurn(turnId)
@@ -750,7 +894,6 @@ class SynapseDualNeuralVoiceEngine(
                         }
                     }
                 }
-                // Flip streamReceivingSentences = false ONLY AFTER all utterances are registered on Main Looper!
                 streamReceivingSentences = false
                 val doneNow = completedSysUtterances.get()
                 val totalNow = queuedSysUtterances.get()
@@ -761,106 +904,179 @@ class SynapseDualNeuralVoiceEngine(
         }
     }
 
-    private fun launchOnnxQueueDrain(expectedToken: Int) {
-        if (onnxWorkerActive) return
-        onnxWorkerActive = true
-        engineScope.launch {
+    /**
+     * Launches a dedicated, deadlock-free PCM-16 `USAGE_MEDIA` AudioTrack session for [expectedToken].
+     * Automatically falls back to `sysTts` on Main Thread if any sentence produces 0 samples or AudioTrack fails!
+     */
+    private fun startNewOnnxSessionOnMain(expectedToken: Int, turnId: String?): Channel<Pair<String, Boolean>> {
+        activeOnnxChannel?.close()
+        activeOnnxJob?.cancel()
+
+        val chan = Channel<Pair<String, Boolean>>(Channel.UNLIMITED)
+        activeOnnxChannel = chan
+
+        activeOnnxJob = engineScope.launch {
+            var track: AudioTrack? = null
+            var trackSampleRate = 0
+            var handedOffToSysFallback = false
+            val remainingForFallback = mutableListOf<String>()
+
             try {
-                val engine = sherpaTts ?: return@launch
-                val baseSr = engine.sampleRate().coerceAtLeast(16000)
-                val pitchedSr = (baseSr * speechPitch.coerceIn(0.85f, 1.18f)).toInt()
-                val minBuf = AudioTrack.getMinBufferSize(
-                    pitchedSr,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_FLOAT
-                ).coerceAtLeast(4096)
+                for ((sentence, isLast) in chan) {
+                    if (!isActive || synthToken.get() != expectedToken) break
+                    if (sentence.isBlank()) {
+                        if (isLast) break else continue
+                    }
 
-                val track = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                            .setSampleRate(pitchedSr)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build()
-                    )
-                    .setBufferSizeInBytes(minBuf * 2)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .build()
-
-                activeAudioTrack = track
-                mainHandler.post {
-                    runCatching { audioManager.requestAudioFocus(focusRequest) }
-                    onStateChanged("SPEAKING")
-                }
-                track.play()
-
-                var reachedFinalMarker = false
-                while (synthToken.get() == expectedToken) {
-                    val item = onnxQueue.poll()
-                    if (item == null) {
-                        if (!streamReceivingSentences && reachedFinalMarker) break
-                        if (!streamReceivingSentences && onnxQueue.isEmpty()) break
-                        delay(35L)
+                    if (handedOffToSysFallback) {
+                        remainingForFallback.add(sentence)
                         continue
                     }
-                    val (sentence, isLast) = item
-                    if (isLast) reachedFinalMarker = true
-                    if (sentence.isBlank()) {
-                        if (isLast && onnxQueue.isEmpty()) break else continue
-                    }
 
-                    val effSpeed = (speechRate / speechPitch.coerceIn(0.85f, 1.18f)).coerceIn(0.75f, 1.45f)
-                    engine.generateWithCallback(sentence, 0, effSpeed) { samples ->
-                        if (synthToken.get() != expectedToken) {
-                            0
-                        } else {
-                            if (samples.isNotEmpty()) {
-                                var sq = 0.0
-                                val step = maxOf(1, samples.size / 256)
-                                var cnt = 0
-                                var idx = 0
-                                while (idx < samples.size) {
-                                    val v = samples[idx].toDouble()
-                                    sq += v * v
-                                    cnt++
-                                    idx += step
-                                }
-                                val rms = (sqrt(sq / cnt.coerceAtLeast(1)).toFloat() * 4.2f).coerceIn(0.10f, 1.0f)
-                                mainHandler.post { onAmplitudeChanged(rms) }
-                                track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
-                            }
-                            1
+                    val generated = runCatching {
+                        synchronized(onnxSynthLock) {
+                            val eng = sherpaTts ?: error("Sherpa-ONNX belum siap")
+                            val speed = speechRate.coerceIn(0.78f, 1.40f)
+                            eng.generate(sentence, 0, speed)
+                        }
+                    }.getOrNull()
+
+                    val floatSamples = generated?.samples
+                    var peak = 0f
+                    if (floatSamples != null) {
+                        for (v in floatSamples) {
+                            val a = abs(v)
+                            if (a > peak) peak = a
                         }
                     }
-                    if (reachedFinalMarker && !streamReceivingSentences && onnxQueue.isEmpty()) break
+
+                    if (generated == null || floatSamples == null || floatSamples.size < 80 || peak < 0.0005f) {
+                        // Seamless instant fallback to Offline Neural System TTS so voice is NEVER mute!
+                        handedOffToSysFallback = true
+                        remainingForFallback.add(sentence)
+                        publishDiagnostics("ONNX menghasilkan 0 sampel pada kalimat — otomatis memakai Suara Neural Sistem.")
+                        continue
+                    }
+
+                    val sr = generated.sampleRate.takeIf { it in 8000..96000 } ?: 22050
+                    if (track == null || trackSampleRate != sr) {
+                        runCatching { track?.stop(); track?.release() }
+                        val minBuf = AudioTrack.getMinBufferSize(
+                            sr,
+                            AudioFormat.CHANNEL_OUT_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT
+                        ).coerceAtLeast(8192)
+                        val evenBuf = ((minBuf * 2 + 1) / 2) * 2
+
+                        val builtTrack = AudioTrack.Builder()
+                            .setAudioAttributes(playbackAudioAttrs)
+                            .setAudioFormat(
+                                AudioFormat.Builder()
+                                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                    .setSampleRate(sr)
+                                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                    .build()
+                            )
+                            .setBufferSizeInBytes(evenBuf)
+                            .setTransferMode(AudioTrack.MODE_STREAM)
+                            .build()
+
+                        if (builtTrack.state != AudioTrack.STATE_INITIALIZED) {
+                            runCatching { builtTrack.release() }
+                            handedOffToSysFallback = true
+                            remainingForFallback.add(sentence)
+                            publishDiagnostics("AudioTrack PCM-16 gagal diinisialisasi — otomatis memakai Suara Neural Sistem.")
+                            continue
+                        }
+
+                        track = builtTrack
+                        trackSampleRate = sr
+                        activeAudioTrack = builtTrack
+                        mainHandler.post {
+                            runCatching { audioManager.requestAudioFocus(focusRequest) }
+                            onStateChanged("SPEAKING")
+                        }
+                        builtTrack.play()
+                    }
+
+                    // Convert Float [-1, 1] -> Peak-Normalized 16-bit PCM ShortArray (-0.9 dBFS ceiling)
+                    val gain = if (peak < 0.88f) (0.90f / peak).coerceAtMost(2.8f) else (0.95f / peak)
+                    val pcm16 = ShortArray(floatSamples.size)
+                    for (i in floatSamples.indices) {
+                        val boosted = (floatSamples[i] * gain).coerceIn(-0.98f, 0.98f)
+                        pcm16[i] = (boosted * 32767f).toInt().toShort()
+                    }
+
+                    // Write in ~93ms chunks (2048 frames @ 22050 Hz) for real-time 60fps ring animation & instant <95ms stop!
+                    val chunkFrames = 2048
+                    var offset = 0
+                    var writeFailed = false
+                    while (offset < pcm16.size && isActive && synthToken.get() == expectedToken) {
+                        val count = minOf(chunkFrames, pcm16.size - offset)
+                        var sumSq = 0.0
+                        var k = offset
+                        val end = offset + count
+                        while (k < end) {
+                            val norm = pcm16[k] / 32768.0
+                            sumSq += norm * norm
+                            k += 4
+                        }
+                        val sampleCnt = maxOf(1, count / 4)
+                        val rms = (sqrt(sumSq / sampleCnt).toFloat() * 3.6f).coerceIn(0.12f, 1.0f)
+                        mainHandler.post { onAmplitudeChanged(rms) }
+
+                        val written = track.write(pcm16, offset, count, AudioTrack.WRITE_BLOCKING)
+                        if (written < 0) {
+                            writeFailed = true
+                            break
+                        }
+                        offset += if (written > 0) written else count
+                    }
+
+                    if (writeFailed) {
+                        handedOffToSysFallback = true
+                        remainingForFallback.add(sentence)
+                        publishDiagnostics("Penulisan AudioTrack terhenti — otomatis melanjutkan via Suara Neural Sistem.")
+                    }
+
+                    if (isLast) break
                 }
 
-                // Wait for AudioTrack hardware buffer to finish draining last syllable before releasing!
-                if (synthToken.get() == expectedToken) {
-                    delay(280L)
+                if (handedOffToSysFallback && remainingForFallback.isNotEmpty() && synthToken.get() == expectedToken) {
+                    runCatching { track?.stop(); track?.release() }
+                    if (activeAudioTrack === track) activeAudioTrack = null
+                    track = null
+                    mainHandler.post {
+                        setSpeakingTurn(turnId)
+                        sysTts?.setSpeechRate(speechRate)
+                        sysTts?.setPitch(speechPitch)
+                        remainingForFallback.forEachIndexed { idx, s ->
+                            enqueueSysTtsChunkOnMain(s, flushFirst = (idx == 0))
+                        }
+                    }
+                    return@launch
                 }
 
+                if (isActive && synthToken.get() == expectedToken && track != null) {
+                    delay(240L)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                publishDiagnostics("Kendala ONNX (${err.message?.take(48)}) — fallback Suara Neural Sistem siap.")
+            } finally {
                 runCatching {
-                    track.stop()
-                    track.release()
+                    track?.stop()
+                    track?.release()
                 }
                 if (activeAudioTrack === track) activeAudioTrack = null
-
-                if (synthToken.get() == expectedToken) {
+                if (!handedOffToSysFallback && synthToken.get() == expectedToken) {
                     mainHandler.post { finishSpeakingAndMaybeAutoListen() }
                 }
-            } catch (_: Throwable) {
-                mainHandler.post { finishSpeakingAndMaybeAutoListen() }
-            } finally {
-                onnxWorkerActive = false
             }
         }
+
+        return chan
     }
 
     private fun splitIntoNaturalSentences(text: String): List<String> {
@@ -883,7 +1099,10 @@ class SynapseDualNeuralVoiceEngine(
 
     private fun stopAudioPlaybackOnlyOnMain() {
         synthToken.incrementAndGet()
-        onnxQueue.clear()
+        activeOnnxChannel?.close()
+        activeOnnxChannel = null
+        activeOnnxJob?.cancel()
+        activeOnnxJob = null
         streamReceivingSentences = false
         currentStreamingTurnId = null
         queuedSysUtterances.set(0)
@@ -927,8 +1146,11 @@ class SynapseDualNeuralVoiceEngine(
             recognizer = null
             runCatching { sysTts?.stop(); sysTts?.shutdown() }
             sysTts = null
-            runCatching { sherpaTts?.release() }
-            sherpaTts = null
+            synchronized(onnxSynthLock) {
+                runCatching { sherpaTts?.release() }
+                sherpaTts = null
+                onnxVerifiedWorking = false
+            }
         }
     }
 }

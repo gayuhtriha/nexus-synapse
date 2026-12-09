@@ -636,7 +636,7 @@ fun RichMarkdownAndVisualContent(
                             },
                             color = ink1,
                             fontSize = 14.3.sp,
-                            lineHeight = 21.5.sp
+                            lineHeight = 25.5.sp
                         )
                     }
                 }

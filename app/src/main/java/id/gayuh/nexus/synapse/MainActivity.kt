@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -71,7 +72,9 @@ data class SynapseTurn(
     val meta: String = "",
     val memoryBadge: String = "",
     val visualBlocksJson: String = "",
-    val artifactsJson: String = ""
+    val artifactsJson: String = "",
+    val androidActionsJson: String = "",
+    val detectedLinksJson: String = ""
 )
 
 @Immutable
@@ -98,6 +101,8 @@ class MainActivity : ComponentActivity() {
     private var livePartialCaption by mutableStateOf("")
     private var liveAmplitude01 by mutableFloatStateOf(0f)
     private var speakingTurnId by mutableStateOf<String?>(null)
+    private var onnxLiveDiag by mutableStateOf("Memeriksa runtime suara neural lokal...")
+    private var onnxVerifiedReady by mutableStateOf(false)
     private var incomingVoiceDispatch: ((SttSpokenPayload) -> Unit)? = null
     private var incomingPayload by mutableStateOf<IncomingSharePayload?>(null)
 
@@ -109,6 +114,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Bind hardware volume keys directly to STREAM_MUSIC so Local Neural TTS volume is always controllable!
+        volumeControlStream = AudioManager.STREAM_MUSIC
+
         cloud = SynapseCloudClient(this)
         cloud.sweepOldSharedCache()
 
@@ -136,6 +144,10 @@ class MainActivity : ComponentActivity() {
             onAmplitudeChanged = { liveAmplitude01 = it },
             onSpeakingTurnChanged = { speakingTurnId = it }
         ).apply {
+            onEngineDiagnosticsChanged = { diag, ready ->
+                onnxLiveDiag = diag
+                onnxVerifiedReady = ready
+            }
             preferOnnxEngine = prefs.getBoolean("tts_prefer_onnx", true)
             speechRate = prefs.getFloat("tts_speech_rate", 1.04f)
             speechPitch = prefs.getFloat("tts_speech_pitch", 1.00f)
@@ -161,6 +173,8 @@ class MainActivity : ComponentActivity() {
                 prefs = prefs,
                 cloud = cloud,
                 voiceEngine = vEngine,
+                onnxLiveDiagnostics = onnxLiveDiag,
+                onnxVerifiedReady = onnxVerifiedReady,
                 incomingPayload = incomingPayload,
                 onConsumeIncomingPayload = { incomingPayload = null },
                 onSyncStatusBarLight = { isLight ->
@@ -212,14 +226,19 @@ class MainActivity : ComponentActivity() {
                 if (sel.isNotBlank()) IncomingSharePayload(nonce, "Jelaskan atau analisis teks berikut:\n$sel", null, false) else null
             }
             Intent.ACTION_SEND -> {
-                val txt = i.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
+                val rawTxt = i.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
                 val uri = if (Build.VERSION.SDK_INT >= 33) {
                     i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
                     @Suppress("DEPRECATION")
                     i.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
-                if (txt.isNotBlank() || uri != null) IncomingSharePayload(nonce, txt, uri, false) else null
+                val formattedTxt = if (rawTxt.startsWith("http://") || rawTxt.startsWith("https://")) {
+                    "Baca isi link ini secara menyeluruh, rangkum poin ilmunya, dan hubungkan dengan konteks memoriku:\n$rawTxt"
+                } else {
+                    rawTxt
+                }
+                if (formattedTxt.isNotBlank() || uri != null) IncomingSharePayload(nonce, formattedTxt, uri, false) else null
             }
             else -> null
         }
@@ -244,6 +263,8 @@ fun NexusSynapseLiquidPearlApp(
     prefs: SharedPreferences,
     cloud: SynapseCloudClient,
     voiceEngine: SynapseDualNeuralVoiceEngine?,
+    onnxLiveDiagnostics: String,
+    onnxVerifiedReady: Boolean,
     incomingPayload: IncomingSharePayload?,
     onConsumeIncomingPayload: () -> Unit,
     onSyncStatusBarLight: (Boolean) -> Unit,
@@ -259,12 +280,11 @@ fun NexusSynapseLiquidPearlApp(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 
-    // Default theme 0 = Obsidian Pearl (#05070C), theme 1 = Daylight Alabaster (#F2F4F8)
     var isDaylightTheme by rememberSaveable { mutableStateOf(prefs.getBoolean("daylight_pearl_v12", false)) }
     var baseUrl by rememberSaveable { mutableStateOf(prefs.getString("base_url", "https://tricore-nexus.pages.dev") ?: "https://tricore-nexus.pages.dev") }
     var secret by rememberSaveable { mutableStateOf(prefs.getString("hmac_secret", "") ?: "") }
     var selectedModel by rememberSaveable { mutableStateOf("auto") }
-    var selectedGemIdx by rememberSaveable { mutableStateOf(0) }
+    var selectedGemIdx by rememberSaveable { mutableIntStateOf(0) }
     var incognito by rememberSaveable { mutableStateOf(false) }
     var requestPdfR2 by rememberSaveable { mutableStateOf(false) }
     var handsFreeLive by rememberSaveable { mutableStateOf(true) }
@@ -279,11 +299,13 @@ fun NexusSynapseLiquidPearlApp(
     var onnxDownloadStatus by remember { mutableStateOf("") }
     var isDownloadingOnnx by remember { mutableStateOf(false) }
 
-    var showDrawer by rememberSaveable { mutableStateOf(false) }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    var showGemsInDrawer by rememberSaveable { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showPlusSheet by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(secret.isBlank()) }
     var showMemoryExplorer by rememberSaveable { mutableStateOf(false) }
+    var vaultInitialTab by rememberSaveable { mutableIntStateOf(0) }
     var showLiveOverlay by rememberSaveable { mutableStateOf(false) }
     var expandFocusCoachCard by rememberSaveable { mutableStateOf(false) }
     var modifyMenuTurnId by remember { mutableStateOf<String?>(null) }
@@ -292,6 +314,7 @@ fun NexusSynapseLiquidPearlApp(
 
     var pinDialogDraft by remember { mutableStateOf<Pair<String, String>?>(null) }
     var vaultSnapshot by remember { mutableStateOf<VaultSnapshot?>(null) }
+    var wikiGraphPayload by remember { mutableStateOf<WikiGraphPayloadUi?>(null) }
     var coachPulse by remember { mutableStateOf<ProactiveCoachPulse?>(null) }
     var isLoadingVault by remember { mutableStateOf(false) }
     var vaultSearchQuery by rememberSaveable { mutableStateOf("") }
@@ -300,6 +323,7 @@ fun NexusSynapseLiquidPearlApp(
     var input by rememberSaveable { mutableStateOf("") }
     var pendingSttAlternatives by remember { mutableStateOf<List<String>>(emptyList()) }
     var isSending by remember { mutableStateOf(false) }
+    var isReadingExternalLinks by remember { mutableStateOf(false) }
     var isCopyingAttachment by remember { mutableStateOf(false) }
     var uploadJob by remember { mutableStateOf<Job?>(null) }
     var pendingAttachment by remember { mutableStateOf<SynapseAttachment?>(null) }
@@ -311,26 +335,28 @@ fun NexusSynapseLiquidPearlApp(
     var threadsLoaded by remember { mutableStateOf(false) }
 
     var stashedDeletedThread by remember { mutableStateOf<SynapseChatThread?>(null) }
-    var undoDeadlineElapsedMs by rememberSaveable { mutableStateOf(0L) }
-    var undoRemainingDecisec by rememberSaveable { mutableStateOf(0) }
+    var undoDeadlineElapsedMs by rememberSaveable { mutableLongStateOf(0L) }
+    var undoRemainingDecisec by rememberSaveable { mutableIntStateOf(0) }
 
     val activeThread = threads.firstOrNull { it.id == activeThreadId } ?: threads.first()
     val listState = rememberLazyListState()
+    val liveComposerLinks = remember(input) { SynapseClientLinkPrefetcher.detectUrlsInText(input) }
 
     val isLightStatusBar = isDaylightTheme && !showLiveOverlay
     SideEffect { onSyncStatusBarLight(isLightStatusBar) }
 
-    // Liquid Pearl OS Dual Palette: Obsidian Pearl (#05070C) & Daylight Alabaster (#F2F4F8)
-    val bgApp = if (isDaylightTheme) Color(0xFFF2F4F8) else Color(0xFF05070C)
-    val bgGlass = if (isDaylightTheme) Color(0xEAFFFFFF) else Color(0xD80D1320)
-    val bgCard = if (isDaylightTheme) Color(0xFFFFFFFF) else Color(0xFF0E1422)
-    val bgSubtle = if (isDaylightTheme) Color(0xFFE7ECF4) else Color(0xFF161F31)
-    val ink1 = if (isDaylightTheme) Color(0xFF0B1220) else Color(0xFFF3F6FC)
-    val ink2 = if (isDaylightTheme) Color(0xFF516079) else Color(0xFF94A3B8)
-    val accent = if (isDaylightTheme) Color(0xFF0048FF) else Color(0xFF38BDF8)
+    // Google Gemini-Inspired Adaptive Obsidian & Alabaster Surfaces
+    val bgApp = if (isDaylightTheme) Color(0xFFF4F6FA) else Color(0xFF0B0E14)
+    val bgDrawer = if (isDaylightTheme) Color(0xFFEEF2F8) else Color(0xFF111622)
+    val bgGlass = if (isDaylightTheme) Color(0xF2FFFFFF) else Color(0xE8161C2B)
+    val bgCard = if (isDaylightTheme) Color(0xFFFFFFFF) else Color(0xFF151B29)
+    val bgSubtle = if (isDaylightTheme) Color(0xFFE4EAF4) else Color(0xFF1D2538)
+    val ink1 = if (isDaylightTheme) Color(0xFF0F172A) else Color(0xFFF4F7FC)
+    val ink2 = if (isDaylightTheme) Color(0xFF4E5E78) else Color(0xFF9AA8BE)
+    val accent = if (isDaylightTheme) Color(0xFF1A56DB) else Color(0xFF60A5FA)
     val emerald = if (isDaylightTheme) Color(0xFF059669) else Color(0xFF34D399)
     val amber = if (isDaylightTheme) Color(0xFFD97706) else Color(0xFFFBBF24)
-    val borderCol = if (isDaylightTheme) Color(0x180F172A) else Color(0x2494A3B8)
+    val borderCol = if (isDaylightTheme) Color(0x1A0F172A) else Color(0x2894A3B8)
 
     fun showToast(msg: String) {
         toastMsg = msg
@@ -345,6 +371,14 @@ fun NexusSynapseLiquidPearlApp(
         scope.launch { SynapseThreadStore.saveThreadsAsync(context, snapshot, onlyId) }
     }
 
+    fun startFreshConversation() {
+        val nId = "th_" + UUID.randomUUID().toString().take(8)
+        threads = listOf(SynapseChatThread(nId, "Percakapan Baru", false, emptyList())) + threads
+        activeThreadId = nId
+        persistThreadsAsync(nId)
+        scope.launch { drawerState.close() }
+    }
+
     fun refreshVaultExplorer() {
         if (secret.isBlank()) {
             showSettings = true
@@ -352,13 +386,21 @@ fun NexusSynapseLiquidPearlApp(
         }
         isLoadingVault = true
         scope.launch {
-            cloud.fetchVaultSnapshot(baseUrl, secret)
-                .onSuccess { snap ->
-                    vaultSnapshot = snap
-                    vaultSummaryText = snap.summaryLine
-                    if (snap.proactiveCoach != null) coachPulse = snap.proactiveCoach
-                }
-                .onFailure { e -> showToast(e.message ?: "Gagal memuat brankas memori") }
+            val snapJob = launch {
+                cloud.fetchVaultSnapshot(baseUrl, secret)
+                    .onSuccess { snap ->
+                        vaultSnapshot = snap
+                        vaultSummaryText = snap.summaryLine
+                        if (snap.proactiveCoach != null) coachPulse = snap.proactiveCoach
+                    }
+                    .onFailure { e -> showToast(e.message ?: "Gagal memuat brankas memori") }
+            }
+            val graphJob = launch {
+                cloud.fetchWikiGraph(baseUrl, secret)
+                    .onSuccess { g -> wikiGraphPayload = g }
+            }
+            snapJob.join()
+            graphJob.join()
             isLoadingVault = false
         }
     }
@@ -374,7 +416,8 @@ fun NexusSynapseLiquidPearlApp(
 
     LaunchedEffect(secret, baseUrl) {
         if (secret.isNotBlank()) {
-            cloud.fetchProactiveCoach(baseUrl, secret, refresh = false).onSuccess { coachPulse = it }
+            launch { cloud.fetchProactiveCoach(baseUrl, secret, refresh = false).onSuccess { coachPulse = it } }
+            launch { cloud.fetchWikiGraph(baseUrl, secret).onSuccess { wikiGraphPayload = it } }
         }
     }
 
@@ -418,7 +461,7 @@ fun NexusSynapseLiquidPearlApp(
 
     val models = remember {
         listOf(
-            "auto" to "Otomatis · Multi-Agent",
+            "auto" to "Nexus Synapse · Otomatis",
             "claude-haiku-5-5" to "Claude Haiku 5.5",
             "gpt-6-luna" to "GPT-6 Luna",
             "gemini-3.5-flash-lite" to "Gemini 2.5 Lite (\$0)",
@@ -437,7 +480,13 @@ fun NexusSynapseLiquidPearlApp(
         )
     }
 
-    fun submitPrompt(rawQ: String, overrideModel: String? = null, modality: String = "text", skipUserBubble: Boolean = false, sttAlternatives: List<String> = emptyList()) {
+    fun submitPrompt(
+        rawQ: String,
+        overrideModel: String? = null,
+        modality: String = "text",
+        skipUserBubble: Boolean = false,
+        sttAlternatives: List<String> = emptyList()
+    ) {
         val q = rawQ.trim()
         if (q.isEmpty() || isSending || isCopyingAttachment) return
         if (secret.isBlank()) {
@@ -451,13 +500,23 @@ fun NexusSynapseLiquidPearlApp(
         val att = pendingAttachment
         pendingAttachment = null
         val enrichedQ = if (att?.inlineText != null) "[Lampiran ${att.displayName}]:\n${att.inlineText}\n\nPertanyaan: $q" else q
+        val detectedInQ = SynapseClientLinkPrefetcher.detectUrlsInText(q)
 
         val curTh = threads.firstOrNull { it.id == activeThreadId } ?: threads.first()
         val priorPairs = curTh.turns.map { it.isUser to it.text }
-        val uTurn = SynapseTurn("u_" + UUID.randomUUID().toString(), true, if (att != null) "Lampiran: ${att.displayName}\n$q" else q)
+        val uTurn = SynapseTurn(
+            id = "u_" + UUID.randomUUID().toString(),
+            isUser = true,
+            text = if (att != null) "Lampiran: ${att.displayName}\n$q" else q
+        )
         val aId = "a_" + UUID.randomUUID().toString()
-        val aTurn = SynapseTurn(aId, false, "", SynapseCloudClient.friendlyModel(useModel) + " · Menyusun...")
-        val nextTitle = if (curTh.turns.isEmpty()) q.take(42) else curTh.title
+        val initialStatus = if (detectedInQ.isNotEmpty()) {
+            "Membaca ${detectedInQ.first().label} & menyusun jawaban..."
+        } else {
+            SynapseCloudClient.friendlyModel(useModel) + " · Menyusun..."
+        }
+        val aTurn = SynapseTurn(aId, false, "", initialStatus)
+        val nextTitle = if (curTh.turns.isEmpty()) q.replace(Regex("https?://\\S+"), "Analisis Link").trim().take(44).ifBlank { "Analisis Link" } else curTh.title
         val nextTurns = if (skipUserBubble) curTh.turns + aTurn else curTh.turns + uTurn + aTurn
 
         threads = threads.map { if (it.id == curTh.id) it.copy(title = nextTitle, turns = nextTurns) else it }
@@ -466,6 +525,14 @@ fun NexusSynapseLiquidPearlApp(
         val shouldSpeakLive = showLiveOverlay || modality == "voice" || autoReadChatTts
 
         scope.launch {
+            isReadingExternalLinks = detectedInQ.isNotEmpty()
+            val (clientPreviewsArr, detectedBadgesJson) = if (detectedInQ.isNotEmpty()) {
+                SynapseClientLinkPrefetcher.prefetchResidentialLinkPreviewsJson(q)
+            } else {
+                null to ""
+            }
+            isReadingExternalLinks = false
+
             val res = runCatching {
                 cloud.streamOrAsk3Cortex(
                     baseUrl = baseUrl,
@@ -479,6 +546,7 @@ fun NexusSynapseLiquidPearlApp(
                     r2Key = att?.r2Key,
                     modality = modality,
                     sttAlternatives = sttAlternatives,
+                    clientLinkPreviews = clientPreviewsArr,
                     onStreamDelta = { partialClean ->
                         threads = threads.map { th ->
                             if (th.id == curTh.id) th.copy(turns = th.turns.map { m -> if (m.id == aId) m.copy(text = partialClean) else m }) else th
@@ -490,6 +558,7 @@ fun NexusSynapseLiquidPearlApp(
                 )
             }.getOrElse { SynapseAskResult("Kendala jaringan: ${it.message}", "Offline") }
 
+            val finalLinksJson = res.linksReadJson.ifBlank { detectedBadgesJson }
             threads = threads.map { th ->
                 if (th.id == curTh.id) {
                     th.copy(
@@ -500,7 +569,9 @@ fun NexusSynapseLiquidPearlApp(
                                     meta = res.meta,
                                     memoryBadge = res.memoryBadge,
                                     visualBlocksJson = res.visualBlocksJson,
-                                    artifactsJson = res.artifactsJson
+                                    artifactsJson = res.artifactsJson,
+                                    androidActionsJson = res.androidActionsJson,
+                                    detectedLinksJson = finalLinksJson
                                 )
                             } else m
                         }
@@ -509,6 +580,11 @@ fun NexusSynapseLiquidPearlApp(
             }
             persistThreadsAsync(curTh.id)
             isSending = false
+
+            // Refresh constellation graph asynchronously in background when new knowledge was saved
+            if (res.memoryBadge.isNotBlank() && secret.isNotBlank()) {
+                launch { cloud.fetchWikiGraph(baseUrl, secret).onSuccess { wikiGraphPayload = it } }
+            }
 
             val asksOnboardingFollowUp = res.answer.trimEnd().endsWith("?")
             if (shouldSpeakLive) {
@@ -578,540 +654,903 @@ fun NexusSynapseLiquidPearlApp(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(bgApp).imePadding()) {
-        LiquidTopDownHeroStage(
-            bgColor = bgApp,
-            compact = activeThread.turns.isNotEmpty() && !forceExpandCanopy,
-            isActiveEnergy = isSending || voiceState == "LISTENING" || voiceState == "SPEAKING",
-            liveAmplitude01 = voiceAmplitude01,
-            isLightStatusBar = isLightStatusBar,
-            expandedHeight = 315.dp,
-            compactHeight = 72.dp,
-            onClickCompact = { forceExpandCanopy = !forceExpandCanopy }
-        )
+    val allowDrawerSwipe = !showLiveOverlay && !showMemoryExplorer && !showSettings && canvasPreview == null
 
-        Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
-            // 1. Frameless Spatial Top Bar with Crisp Vector Canvas Icons
-            Row(
+    // FULL GOOGLE GEMINI SLIDE-OUT LEFT MODAL NAVIGATION DRAWER
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = allowDrawerSwipe,
+        drawerContent = {
+            ModalDrawerSheet(
+                drawerContainerColor = bgDrawer,
+                drawerContentColor = ink1,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .width(326.dp)
+                    .fillMaxHeight()
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    GlassIconCircleButton(bgGlass, borderCol, onClick = { showDrawer = !showDrawer }) {
-                        SynapseVectorIcon(SynapseGlyph.MENU, ink1, size = 16.dp)
-                    }
-                    GlassIconCircleButton(
-                        bgGlass,
-                        borderCol,
-                        onClick = {
-                            val nId = "th_" + UUID.randomUUID().toString().take(8)
-                            threads = listOf(SynapseChatThread(nId, "Percakapan Baru", false, emptyList())) + threads
-                            activeThreadId = nId
-                            showDrawer = false
-                            persistThreadsAsync(nId)
-                        }
-                    ) {
-                        SynapseVectorIcon(SynapseGlyph.PLUS, ink1, size = 16.dp)
-                    }
-                }
-
-                Box {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(bgGlass)
-                            .border(1.dp, borderCol, CircleShape)
-                            .clickable { showModelMenu = true }
-                            .padding(horizontal = 13.dp, vertical = 7.5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (secret.isNotBlank()) emerald else amber)
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = models.firstOrNull { it.first == selectedModel }?.second ?: "Nexus Synapse",
-                            color = ink1,
-                            fontSize = 12.4.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-                    DropdownMenu(expanded = showModelMenu, onDismissRequest = { showModelMenu = false }) {
-                        models.forEach { (id, lbl) ->
-                            DropdownMenuItem(
-                                text = { Text(lbl, fontWeight = if (id == selectedModel) FontWeight.Bold else FontWeight.Normal) },
-                                onClick = { selectedModel = id; showModelMenu = false }
-                            )
-                        }
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    GlassIconCircleButton(
-                        bgGlass,
-                        borderCol,
-                        onClick = {
-                            isDaylightTheme = !isDaylightTheme
-                            prefs.edit().putBoolean("daylight_pearl_v12", isDaylightTheme).apply()
-                        }
-                    ) {
-                        SynapseVectorIcon(if (isDaylightTheme) SynapseGlyph.MOON else SynapseGlyph.SUN, ink1, size = 16.dp)
-                    }
-                    GlassIconCircleButton(
-                        bgGlass,
-                        borderCol,
-                        onClick = {
-                            onnxInstalled = voiceEngine?.isOnnxModelInstalled() == true
-                            showSettings = true
-                            scope.launch { vaultSummaryText = cloud.fetchVaultSummary(baseUrl, secret) }
-                        }
-                    ) {
-                        SynapseVectorIcon(SynapseGlyph.SETTINGS, ink1, size = 16.dp)
-                    }
-                }
-            }
-
-            // 2. Holistic Mode Pills Bar
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 1.dp, bottom = 5.dp)
-            ) {
-                LazyRow(
-                    contentPadding = PaddingValues(start = 14.dp, end = 32.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    itemsIndexed(gems) { idx, (lbl, _) ->
-                        val sel = idx == selectedGemIdx
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (sel) accent.copy(alpha = 0.18f) else bgGlass)
-                                .border(1.dp, if (sel) accent.copy(alpha = 0.75f) else borderCol, CircleShape)
-                                .clickable { selectedGemIdx = idx }
-                                .padding(horizontal = 13.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = lbl,
-                                color = if (sel) accent else ink2,
-                                fontSize = 12.sp,
-                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(24.dp)
-                        .height(32.dp)
-                        .background(Brush.horizontalGradient(listOf(Color.Transparent, bgApp)))
-                )
-            }
-
-            // 3. Collapsible Spatial Thread Drawer with 4.5s Soft-Delete Undo
-            AnimatedVisibility(visible = showDrawer) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(bgCard)
-                        .border(1.dp, borderCol, RoundedCornerShape(22.dp))
-                        .padding(13.dp)
+                        .fillMaxSize()
+                        .systemBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Cari riwayat percakapan...", fontSize = 13.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (stashedDeletedThread != null && undoRemainingDecisec > 0) {
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(bgSubtle)
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Percakapan dihapus (${"%.1f".format(Locale.US, undoRemainingDecisec / 10f)} dtk)",
-                                color = ink2,
-                                fontSize = 12.sp
-                            )
-                            Text(
-                                text = "Urungkan",
-                                color = accent,
-                                fontSize = 12.2.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable {
-                                    stashedDeletedThread?.let { restored ->
-                                        threads = listOf(restored) + threads
-                                        activeThreadId = restored.id
-                                        persistThreadsAsync(restored.id)
-                                    }
-                                    stashedDeletedThread = null
-                                    undoDeadlineElapsedMs = 0L
-                                }
-                            )
+                    // Drawer Search Pill (Gemini Top Search)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .clip(CircleShape)
+                            .background(bgCard)
+                            .border(1.dp, borderCol, CircleShape)
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text("Cari percakapan...", color = ink2, fontSize = 15.5.sp)
                         }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = ink1, fontSize = 15.5.sp),
+                            cursorBrush = SolidColor(accent),
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    threads
-                        .filter { searchQuery.isBlank() || it.title.contains(searchQuery, true) }
-                        .sortedByDescending { it.pinned }
-                        .take(12)
-                        .forEach { th ->
+
+                    Spacer(Modifier.height(14.dp))
+
+                    // Prominent "+ Percakapan Baru" Gemini Button (52.dp height)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(accent.copy(alpha = if (isDaylightTheme) 0.14f else 0.20f))
+                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(26.dp))
+                            .clickable { startFreshConversation() }
+                            .padding(horizontal = 18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(13.dp)
+                    ) {
+                        SynapseVectorIcon(SynapseGlyph.PLUS, accent, size = 20.dp)
+                        Text(
+                            text = "Percakapan baru",
+                            color = ink1,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    // Scrollable Middle Area: Constellation, Vault, Gems & Recent Threads
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        // Shortcut 1: Peta Konstelasi Ilmu 60fps
+                        item {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { activeThreadId = th.id; showDrawer = false }
-                                    .padding(vertical = 7.dp, horizontal = 6.dp),
+                                    .height(50.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        scope.launch { drawerState.close() }
+                                        vaultInitialTab = 0
+                                        showMemoryExplorer = true
+                                        refreshVaultExplorer()
+                                    }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    ConstellationGlyphIcon(accent, size = 21.dp)
+                                    Text("Peta Konstelasi Ilmu", color = ink1, fontSize = 15.6.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                val nodeCnt = wikiGraphPayload?.totalNodes ?: 0
+                                if (nodeCnt > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(accent.copy(alpha = 0.16f))
+                                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                                    ) {
+                                        Text("$nodeCnt", color = accent, fontSize = 12.2.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Shortcut 2: Brankas Memori & Fisik 83H
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        scope.launch { drawerState.close() }
+                                        vaultInitialTab = 1
+                                        showMemoryExplorer = true
+                                        refreshVaultExplorer()
+                                    }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                SynapseVectorIcon(SynapseGlyph.VAULT, emerald, size = 20.dp)
+                                Text("Brankas Memori & Fisik", color = ink1, fontSize = 15.6.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        // Shortcut 3: Gems / Persona Fokus (Like Gemini's "Gems" drawer item!)
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { showGemsInDrawer = !showGemsInDrawer }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    GeminiGlyphIcon(GeminiGlyph.GEMS_DIAMOND, amber, size = 20.dp)
+                                    Column {
+                                        Text("Gems · Mode Fokus", color = ink1, fontSize = 15.6.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(gems[selectedGemIdx].first, color = accent, fontSize = 12.4.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                                GeminiGlyphIcon(GeminiGlyph.CHEVRON_DOWN, ink2, size = 18.dp)
+                            }
+                        }
+
+                        if (showGemsInDrawer) {
+                            itemsIndexed(gems) { gIdx, (gLabel, _) ->
+                                val isSel = gIdx == selectedGemIdx
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 24.dp)
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (isSel) accent.copy(alpha = 0.16f) else Color.Transparent)
+                                        .clickable {
+                                            selectedGemIdx = gIdx
+                                            scope.launch { drawerState.close() }
+                                        }
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = gLabel,
+                                        color = if (isSel) accent else ink1,
+                                        fontSize = 14.8.sp,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+
+                        // Undo Deleted Thread Banner inside Drawer
+                        if (stashedDeletedThread != null && undoRemainingDecisec > 0) {
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(bgSubtle)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Dihapus (${"%.1f".format(Locale.US, undoRemainingDecisec / 10f)} dtk)",
+                                        color = ink2,
+                                        fontSize = 13.5.sp
+                                    )
+                                    Text(
+                                        text = "Urungkan",
+                                        color = accent,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.clickable {
+                                            stashedDeletedThread?.let { restored ->
+                                                threads = listOf(restored) + threads
+                                                activeThreadId = restored.id
+                                                persistThreadsAsync(restored.id)
+                                            }
+                                            stashedDeletedThread = null
+                                            undoDeadlineElapsedMs = 0L
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        item {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "Terkini",
+                                color = ink2,
+                                fontSize = 13.2.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                            )
+                        }
+
+                        val filteredThreads = threads
+                            .filter { searchQuery.isBlank() || it.title.contains(searchQuery, true) }
+                            .sortedByDescending { it.pinned }
+                            .take(28)
+
+                        items(filteredThreads, key = { "drw_${it.id}" }) { th ->
+                            val isActiveTh = th.id == activeThread.id
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(if (isActiveTh) accent.copy(alpha = 0.16f) else Color.Transparent)
+                                    .clickable {
+                                        activeThreadId = th.id
+                                        scope.launch { drawerState.close() }
+                                    }
+                                    .padding(horizontal = 14.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = th.title,
-                                    color = if (th.id == activeThread.id) accent else ink1,
-                                    fontSize = 13.3.sp,
-                                    fontWeight = if (th.id == activeThread.id) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    GeminiGlyphIcon(
+                                        GeminiGlyph.CHAT_BUBBLE,
+                                        if (isActiveTh) accent else ink2,
+                                        size = 18.dp
+                                    )
+                                    Text(
+                                        text = th.title,
+                                        color = if (isActiveTh) accent else ink1,
+                                        fontSize = 15.2.sp,
+                                        fontWeight = if (isActiveTh) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Box(
-                                        modifier = Modifier.clickable {
-                                            threads = threads.map { if (it.id == th.id) it.copy(pinned = !it.pinned) else it }
-                                            persistThreadsAsync(th.id)
-                                        }
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                threads = threads.map { if (it.id == th.id) it.copy(pinned = !it.pinned) else it }
+                                                persistThreadsAsync(th.id)
+                                            },
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         SynapseVectorIcon(
                                             SynapseGlyph.STAR,
                                             if (th.pinned) amber else ink2,
-                                            size = 14.dp,
+                                            size = 16.dp,
                                             filled = th.pinned
                                         )
                                     }
                                     if (threads.size > 1) {
                                         Box(
-                                            modifier = Modifier.clickable {
-                                                stashedDeletedThread = th
-                                                undoDeadlineElapsedMs = SystemClock.elapsedRealtime() + 4500L
-                                                val rem = threads.filterNot { it.id == th.id }
-                                                threads = rem
-                                                if (activeThreadId == th.id) activeThreadId = rem.first().id
-                                                persistThreadsAsync()
-                                            }
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    stashedDeletedThread = th
+                                                    undoDeadlineElapsedMs = SystemClock.elapsedRealtime() + 4500L
+                                                    val rem = threads.filterNot { it.id == th.id }
+                                                    threads = rem
+                                                    if (activeThreadId == th.id) activeThreadId = rem.first().id
+                                                    persistThreadsAsync()
+                                                },
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            SynapseVectorIcon(SynapseGlyph.CLOSE, ink2, size = 13.dp)
+                                            SynapseVectorIcon(SynapseGlyph.CLOSE, ink2, size = 15.dp)
                                         }
                                     }
                                 }
                             }
                         }
-                }
-            }
+                    }
 
-            // 4. Main Frameless Spatial Viewport
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clipToBounds()
-            ) {
-                if (activeThread.turns.isEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+
+                    // Sticky Bottom Footer (Theme & Settings/Voice Studio — Gemini Style)
                     Column(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 22.dp, vertical = 14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Bottom
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(bgCard)
+                            .border(1.dp, borderCol, RoundedCornerShape(20.dp))
+                            .padding(vertical = 4.dp)
                     ) {
-                        Spacer(Modifier.height(115.dp))
-                        Text(
-                            text = "Halo, Gayuh",
-                            color = ink2,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.4.sp
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Fokus kerja, diskusi belajar,\natau evaluasi hari ini?",
-                            color = ink1,
-                            fontSize = 25.sp,
-                            lineHeight = 32.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .clickable {
+                                    isDaylightTheme = !isDaylightTheme
+                                    prefs.edit().putBoolean("daylight_pearl_v12", isDaylightTheme).apply()
+                                }
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            SynapseVectorIcon(
+                                if (isDaylightTheme) SynapseGlyph.MOON else SynapseGlyph.SUN,
+                                ink1,
+                                size = 20.dp
+                            )
+                            Text(
+                                text = if (isDaylightTheme) "Tema: Terang Alabaster" else "Tema: Gelap Obsidian",
+                                color = ink1,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
 
-                        // Calm 1-Line Holistic Bio-Work Whisper + Expandable Morning Focus Card
-                        val pulse = coachPulse
-                        if (pulse != null && !incognito) {
-                            val isUnfit = pulse.trendCode.contains("KURANG_FIT", ignoreCase = true)
-                            val badgeTone = if (isUnfit) amber else emerald
-                            Column(
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(54.dp)
+                                .clickable {
+                                    scope.launch { drawerState.close() }
+                                    onnxInstalled = voiceEngine?.isOnnxModelInstalled() == true
+                                    showSettings = true
+                                    scope.launch { vaultSummaryText = cloud.fetchVaultSummary(baseUrl, secret) }
+                                }
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            SynapseVectorIcon(SynapseGlyph.SETTINGS, accent, size = 20.dp)
+                            Column {
+                                Text(
+                                    text = "Setelan & Studio Suara",
+                                    color = ink1,
+                                    fontSize = 15.2.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = voiceEngine?.activeEngineBadge() ?: "TTS Lokal \$0",
+                                    color = emerald,
+                                    fontSize = 12.2.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ) {
+        Box(modifier = Modifier.fillMaxSize().background(bgApp).imePadding()) {
+            LiquidTopDownHeroStage(
+                bgColor = bgApp,
+                compact = activeThread.turns.isNotEmpty() && !forceExpandCanopy,
+                isActiveEnergy = isSending || voiceState == "LISTENING" || voiceState == "SPEAKING",
+                liveAmplitude01 = voiceAmplitude01,
+                isLightStatusBar = isLightStatusBar,
+                expandedHeight = 290.dp,
+                compactHeight = 68.dp,
+                onClickCompact = { forceExpandCanopy = !forceExpandCanopy }
+            )
+
+            Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
+                // 1. SPACIOUS GOOGLE GEMINI TOP HEADER (44.dp Buttons + 16.sp Model Switcher)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GlassIconCircleButton(bgGlass, borderCol, diameter = 44.dp, onClick = {
+                        scope.launch {
+                            if (drawerState.isClosed) drawerState.open() else drawerState.close()
+                        }
+                    }) {
+                        SynapseVectorIcon(SynapseGlyph.MENU, ink1, size = 21.dp)
+                    }
+
+                    // Center Gemini Title + Model Selector Dropdown
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(bgGlass)
+                                .border(1.dp, borderCol, RoundedCornerShape(22.dp))
+                                .clickable { showModelMenu = true }
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(bgGlass)
-                                    .border(1.dp, badgeTone.copy(alpha = 0.36f), RoundedCornerShape(20.dp))
-                                    .clickable { expandFocusCoachCard = !expandFocusCoachCard }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(badgeTone)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = "Kesiapan ${pulse.readinessIndex}/100 · ${pulse.trendBadge.substringBefore("(").trim()}",
-                                            color = ink1,
-                                            fontSize = 12.2.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (secret.isNotBlank()) emerald else amber)
+                            )
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = models.firstOrNull { it.first == selectedModel }?.second ?: "Nexus Synapse",
+                                    color = ink1,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                if (selectedGemIdx != 0) {
                                     Text(
-                                        text = if (expandFocusCoachCard) "Ringkas" else "Detail Fokus",
+                                        text = gems[selectedGemIdx].first,
                                         color = accent,
-                                        fontSize = 11.2.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontSize = 11.8.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
                                     )
                                 }
-                                if (expandFocusCoachCard) {
-                                    Text(
-                                        text = pulse.body,
-                                        color = ink2,
-                                        fontSize = 12.6.sp,
-                                        lineHeight = 18.5.sp
-                                    )
+                            }
+                            GeminiGlyphIcon(GeminiGlyph.CHEVRON_DOWN, ink2, size = 16.dp)
+                        }
+                        DropdownMenu(expanded = showModelMenu, onDismissRequest = { showModelMenu = false }) {
+                            models.forEach { (id, lbl) ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = lbl,
+                                            fontSize = 15.2.sp,
+                                            fontWeight = if (id == selectedModel) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = { selectedModel = id; showModelMenu = false }
+                                )
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassIconCircleButton(
+                            bgGlass,
+                            borderCol,
+                            diameter = 44.dp,
+                            onClick = {
+                                vaultInitialTab = 0
+                                showMemoryExplorer = true
+                                refreshVaultExplorer()
+                            }
+                        ) {
+                            ConstellationGlyphIcon(accent, size = 21.dp)
+                        }
+                        GlassIconCircleButton(
+                            bgGlass,
+                            borderCol,
+                            diameter = 44.dp,
+                            onClick = { startFreshConversation() }
+                        ) {
+                            SynapseVectorIcon(SynapseGlyph.PLUS, ink1, size = 21.dp)
+                        }
+                    }
+                }
+
+                // 2. MAIN GEMINI VIEWPORT (Spacious Welcome Stage or Large Readable Chat Stream)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clipToBounds()
+                ) {
+                    if (activeThread.turns.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 22.dp, vertical = 18.dp),
+                            horizontalAlignment = Alignment.Start,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Spacer(Modifier.height(24.dp))
+                            Text(
+                                text = "Halo, Gayuh",
+                                style = TextStyle(
+                                    brush = Brush.linearGradient(
+                                        listOf(Color(0xFF38BDF8), Color(0xFF818CF8), Color(0xFFC084FC))
+                                    ),
+                                    fontSize = 34.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Mau bahas kerjaan, bedah link, atau eksplorasi ilmu hari ini?",
+                                color = ink2,
+                                fontSize = 22.sp,
+                                lineHeight = 30.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(Modifier.height(22.dp))
+
+                            // Spacious Readiness & Morning Focus Card
+                            val pulse = coachPulse
+                            if (pulse != null && !incognito) {
+                                val isUnfit = pulse.trendCode.contains("KURANG_FIT", ignoreCase = true)
+                                val badgeTone = if (isUnfit) amber else emerald
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(24.dp))
+                                        .background(bgCard)
+                                        .border(1.dp, badgeTone.copy(alpha = 0.40f), RoundedCornerShape(24.dp))
+                                        .clickable { expandFocusCoachCard = !expandFocusCoachCard }
+                                        .padding(horizontal = 18.dp, vertical = 15.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(9.dp)
+                                                    .clip(CircleShape)
+                                                    .background(badgeTone)
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(
+                                                text = "Kesiapan ${pulse.readinessIndex}/100 · ${pulse.trendBadge.substringBefore("(").trim()}",
+                                                color = ink1,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = if (expandFocusCoachCard) "Tutup" else "Detail",
+                                            color = accent,
+                                            fontSize = 13.8.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    if (expandFocusCoachCard) {
+                                        Text(
+                                            text = pulse.body,
+                                            color = ink2,
+                                            fontSize = 14.8.sp,
+                                            lineHeight = 22.sp
+                                        )
                                         Box(
                                             modifier = Modifier
                                                 .clip(CircleShape)
                                                 .background(accent.copy(alpha = 0.16f))
                                                 .clickable { submitPrompt(pulse.recommendedPrompt) }
-                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                                .padding(horizontal = 16.dp, vertical = 9.dp)
                                         ) {
-                                            Text("Jalankan Rencana Fokus Pagi", color = accent, fontSize = 11.6.sp, fontWeight = FontWeight.Bold)
+                                            Text("Jalankan Rencana Fokus Pagi", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(16.dp))
+                            }
+
+                            // Gemini-Style Large Action Suggestion Cards
+                            val suggestionCards = listOf(
+                                Triple(
+                                    "Susun Fokus Kerja Pagi",
+                                    "Prioritas coding 08:00–11:00 WIB sesuai kesiapan tubuh",
+                                    "Susun urutan prioritas fokus kerjaku pagi ini (08:00-11:00 WIB) dan pembagian tugas sore sesuai kesiapan tubuhku."
+                                ),
+                                Triple(
+                                    "Peta Konstelasi Ilmu 60fps",
+                                    "Jelajahi jaringan Wiki Markdown & ekspor ZIP Obsidian",
+                                    "__OPEN_GRAPH__"
+                                ),
+                                Triple(
+                                    "Korelasi 83 Hari Kesehatan",
+                                    "Evaluasi tren tidur & HRV terhadap kapasitas fokus",
+                                    "Korelasikan tren tidur dan HRV Gayuh Health beberapa hari terakhir terhadap kapasitas kerjaku minggu ini."
+                                ),
+                                Triple(
+                                    "Atur Timer & Alarm Fokus",
+                                    "Kartu aksi native 1-ketuk ke Jam & Kalender HP",
+                                    "Pasang timer fokus coding 45 menit dan jadwalkan evaluasi arsitektur di kalender besok jam 09:00 sampai 10:00."
+                                )
+                            )
+
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                suggestionCards.forEach { (cardTitle, cardSub, promptCmd) ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(22.dp))
+                                            .background(bgCard)
+                                            .border(1.dp, borderCol, RoundedCornerShape(22.dp))
+                                            .clickable {
+                                                if (promptCmd == "__OPEN_GRAPH__") {
+                                                    vaultInitialTab = 0
+                                                    showMemoryExplorer = true
+                                                    refreshVaultExplorer()
+                                                } else {
+                                                    submitPrompt(promptCmd)
+                                                }
+                                            }
+                                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(cardTitle, color = ink1, fontSize = 15.8.sp, fontWeight = FontWeight.SemiBold)
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(cardSub, color = ink2, fontSize = 13.4.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 }
                             }
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(16.dp))
                         }
-
-                        // Quick Holistic Action Pills
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(horizontal = 2.dp)
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clipToBounds(),
+                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 22.dp),
+                            verticalArrangement = Arrangement.spacedBy(24.dp)
                         ) {
-                            val quickPrompts = listOf(
-                                "Susun Fokus Pagi" to "Susun urutan prioritas fokus kerjaku pagi ini (08:00-11:00 WIB) dan pembagian tugas sore sesuai kesiapan tubuhku.",
-                                "Brief Hidupku" to "Apa saja konteks jadwal harian, pekerjaan, dan kebiasaan hidupku yang sudah tercatat, serta bagian apa yang belum pernah aku brief?",
-                                "Lanjut Diskusi Belajar" to "Topik teknis atau konsep belajar apa yang terakhir kita bahas di memori episodik, dan apa langkah pendalaman berikutnya?",
-                                "Korelasi 83H Kesehatan" to "Korelasikan tren tidur dan HRV Gayuh Health beberapa hari terakhir terhadap kapasitas kerjaku minggu ini."
-                            )
-                            items(quickPrompts) { (lbl, qText) ->
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(bgGlass)
-                                        .border(1.dp, borderCol, CircleShape)
-                                        .clickable { submitPrompt(qText) }
-                                        .padding(horizontal = 13.dp, vertical = 7.5.dp)
-                                ) {
-                                    Text(lbl, color = ink1, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                }
-                            }
-                        }
-
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = if (incognito) "Mode Tanpa Memori aktif — obrolan tidak disimpan ke brankas."
-                            else "Memori Hibrida 3-Lapis Aktif · ${voiceEngine?.activeEngineBadge() ?: "TTS Lokal \$0"}",
-                            color = ink2,
-                            fontSize = 11.6.sp,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(8.dp))
-                    }
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clipToBounds(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(20.dp)
-                    ) {
-                        itemsIndexed(activeThread.turns, key = { _, item -> item.id }) { idx, turn ->
-                            if (turn.isUser) {
-                                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                                    Box(
-                                        modifier = Modifier
-                                            .widthIn(max = 318.dp)
-                                            .clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
-                                            .background(if (isDaylightTheme) Color(0xFFE3EAF6) else Color(0xFF151F33))
-                                            .border(1.dp, borderCol, RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
-                                            .padding(horizontal = 15.dp, vertical = 10.5.dp)
-                                    ) {
-                                        Text(turn.text, color = ink1, fontSize = 15.sp, lineHeight = 22.sp)
-                                    }
-                                }
-                            } else {
-                                // Frameless Editorial Assistant Response (Zero heavy outer rectangle clutter!)
-                                val isThisTurnSpeaking = speakingTurnId == turn.id && voiceState == "SPEAKING"
-                                val r2Artifacts = remember(turn.artifactsJson) {
-                                    SynapseCloudClient.parseArtifactsList(turn.artifactsJson)
-                                }
-
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 2.dp)
-                                ) {
-                                    Row(
+                            itemsIndexed(activeThread.turns, key = { _, item -> item.id }) { idx, turn ->
+                                if (turn.isUser) {
+                                    val userLinks = remember(turn.text) { SynapseClientLinkPrefetcher.detectUrlsInText(turn.text) }
+                                    Column(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                        horizontalAlignment = Alignment.End
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.weight(1f)
+                                        Box(
+                                            modifier = Modifier
+                                                .widthIn(max = 336.dp)
+                                                .clip(RoundedCornerShape(24.dp, 24.dp, 6.dp, 24.dp))
+                                                .background(if (isDaylightTheme) Color(0xFFE2EAF8) else Color(0xFF1C263B))
+                                                .border(1.dp, borderCol, RoundedCornerShape(24.dp, 24.dp, 6.dp, 24.dp))
+                                                .padding(horizontal = 18.dp, vertical = 13.dp)
                                         ) {
-                                            SynapseVectorIcon(SynapseGlyph.SPARKLE, accent, size = 13.dp, filled = true)
-                                            Spacer(Modifier.width(7.dp))
                                             Text(
-                                                text = turn.meta.ifBlank { "Nexus Synapse · Multi-Agent" },
-                                                color = ink2,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                text = turn.text,
+                                                color = ink1,
+                                                fontSize = 16.5.sp,
+                                                lineHeight = 24.5.sp
                                             )
                                         }
-                                        if (turn.memoryBadge.isNotBlank()) {
+                                        if (userLinks.isNotEmpty()) {
+                                            Spacer(Modifier.height(6.dp))
                                             Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 modifier = Modifier
                                                     .clip(CircleShape)
-                                                    .background(emerald.copy(alpha = 0.14f))
-                                                    .border(1.dp, emerald.copy(alpha = 0.40f), CircleShape)
-                                                    .clickable {
-                                                        showMemoryExplorer = true
-                                                        refreshVaultExplorer()
-                                                    }
-                                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    .background(accent.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 12.dp, vertical = 5.dp)
                                             ) {
-                                                SynapseVectorIcon(SynapseGlyph.VAULT, emerald, size = 11.dp)
+                                                GeminiGlyphIcon(GeminiGlyph.LINK_GLOBE, accent, size = 14.dp)
                                                 Text(
-                                                    text = turn.memoryBadge,
-                                                    color = emerald,
-                                                    fontSize = 10.4.sp,
-                                                    fontWeight = FontWeight.Bold
+                                                    text = "Link terbaca: ${userLinks.joinToString(", ") { it.label }}",
+                                                    color = accent,
+                                                    fontSize = 12.6.sp,
+                                                    fontWeight = FontWeight.SemiBold
                                                 )
                                             }
                                         }
                                     }
-
-                                    Spacer(Modifier.height(9.dp))
-
-                                    if (turn.text.isBlank()) {
-                                        Text("Menyusun sintesis...", color = ink2, fontSize = 14.6.sp)
-                                    } else {
-                                        RichMarkdownAndVisualContent(
-                                            rawMarkdown = turn.text,
-                                            visualBlocksJson = turn.visualBlocksJson,
-                                            ink1 = ink1,
-                                            ink2 = ink2,
-                                            accent = accent,
-                                            bgCard = bgCard,
-                                            bgSubtle = bgSubtle,
-                                            borderCol = borderCol,
-                                            onOpenCanvas = { lang, code -> canvasPreview = lang to code },
-                                            onCopyText = { txt, msg ->
-                                                clipboard.setText(AnnotatedString(txt))
-                                                showToast(msg)
-                                            }
-                                        )
+                                } else {
+                                    val isThisTurnSpeaking = speakingTurnId == turn.id && voiceState == "SPEAKING"
+                                    val r2Artifacts = remember(turn.artifactsJson) {
+                                        SynapseCloudClient.parseArtifactsList(turn.artifactsJson)
+                                    }
+                                    val androidActions = remember(turn.androidActionsJson) {
+                                        SynapseAndroidActionsParser.parseActions(turn.androidActionsJson)
+                                    }
+                                    val readLinks = remember(turn.detectedLinksJson) {
+                                        SynapseAndroidActionsParser.parseDetectedLinks(turn.detectedLinksJson)
                                     }
 
-                                    // 1-Tap Direct R2 Vault Artifact Download Pills
-                                    if (r2Artifacts.isNotEmpty()) {
-                                        Spacer(Modifier.height(10.dp))
-                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            items(r2Artifacts) { art ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 2.dp)
+                                    ) {
+                                        // Gemini Assistant Sparkle Avatar + Larger Telemetry Header
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(30.dp)
+                                                        .clip(CircleShape)
+                                                        .background(accent.copy(alpha = 0.16f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    SynapseVectorIcon(SynapseGlyph.SPARKLE, accent, size = 16.dp, filled = true)
+                                                }
+                                                Text(
+                                                    text = turn.meta.ifBlank { "Nexus Synapse · Multi-Agent" },
+                                                    color = ink2,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (turn.memoryBadge.isNotBlank()) {
                                                 Row(
                                                     modifier = Modifier
                                                         .clip(CircleShape)
-                                                        .background(accent.copy(alpha = 0.15f))
-                                                        .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
-                                                        .clickable { downloadAndOpenR2Artifact(art) }
-                                                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                                                        .background(emerald.copy(alpha = 0.15f))
+                                                        .border(1.dp, emerald.copy(alpha = 0.42f), CircleShape)
+                                                        .clickable {
+                                                            vaultInitialTab = 0
+                                                            showMemoryExplorer = true
+                                                            refreshVaultExplorer()
+                                                        }
+                                                        .padding(horizontal = 11.dp, vertical = 5.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                                 ) {
-                                                    SynapseVectorIcon(SynapseGlyph.DOWNLOAD, accent, size = 13.dp)
+                                                    ConstellationGlyphIcon(emerald, size = 13.dp)
                                                     Text(
-                                                        text = "Unduh Brankas R2: ${art.fileName} (${art.sizeKb} KB)",
-                                                        color = accent,
-                                                        fontSize = 11.5.sp,
+                                                        text = turn.memoryBadge,
+                                                        color = emerald,
+                                                        fontSize = 12.2.sp,
                                                         fontWeight = FontWeight.Bold
                                                     )
                                                 }
                                             }
                                         }
-                                    }
 
-                                    if (turn.text.isNotBlank()) {
-                                        Spacer(Modifier.height(11.dp))
-                                        val prevUserQ = activeThread.turns.take(idx).lastOrNull { it.isUser }?.text.orEmpty()
+                                        if (readLinks.isNotEmpty()) {
+                                            Spacer(Modifier.height(8.dp))
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                items(readLinks) { lnk ->
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .clip(CircleShape)
+                                                            .background(bgSubtle)
+                                                            .border(1.dp, borderCol, CircleShape)
+                                                            .clickable {
+                                                                runCatching {
+                                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(lnk.url)))
+                                                                }
+                                                            }
+                                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        GeminiGlyphIcon(GeminiGlyph.LINK_GLOBE, accent, size = 14.dp)
+                                                        Text(
+                                                            text = lnk.label.take(38),
+                                                            color = ink1,
+                                                            fontSize = 12.8.sp,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
 
-                                        Box(modifier = Modifier.fillMaxWidth()) {
+                                        Spacer(Modifier.height(12.dp))
+
+                                        if (turn.text.isBlank()) {
+                                            Text(
+                                                text = if (isReadingExternalLinks) "Mengekstrak isi link & menyusun sintesis..." else "Menyusun jawaban...",
+                                                color = ink2,
+                                                fontSize = 16.sp
+                                            )
+                                        } else {
+                                            RichMarkdownAndVisualContent(
+                                                rawMarkdown = turn.text,
+                                                visualBlocksJson = turn.visualBlocksJson,
+                                                ink1 = ink1,
+                                                ink2 = ink2,
+                                                accent = accent,
+                                                bgCard = bgCard,
+                                                bgSubtle = bgSubtle,
+                                                borderCol = borderCol,
+                                                onOpenCanvas = { lang, code -> canvasPreview = lang to code },
+                                                onCopyText = { txt, msg ->
+                                                    clipboard.setText(AnnotatedString(txt))
+                                                    showToast(msg)
+                                                }
+                                            )
+                                        }
+
+                                        // 1-Tap Native Android Action Intent Cards (Alarm, Timer, Calendar)
+                                        SynapseAndroidActionCardsSection(
+                                            actions = androidActions,
+                                            bgCard = bgCard,
+                                            ink1 = ink1,
+                                            ink2 = ink2,
+                                            accent = accent,
+                                            emerald = emerald,
+                                            amber = amber,
+                                            borderCol = borderCol,
+                                            onTriggerAction = { act ->
+                                                SynapseAndroidActionsParser.executeNativeAndroidAction(context, act) { msg ->
+                                                    showToast(msg)
+                                                }
+                                            }
+                                        )
+
+                                        // 1-Tap Direct R2 Vault Artifact Download Pills
+                                        if (r2Artifacts.isNotEmpty()) {
+                                            Spacer(Modifier.height(12.dp))
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                items(r2Artifacts) { art ->
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .clip(CircleShape)
+                                                            .background(accent.copy(alpha = 0.16f))
+                                                            .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
+                                                            .clickable { downloadAndOpenR2Artifact(art) }
+                                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                                    ) {
+                                                        SynapseVectorIcon(SynapseGlyph.DOWNLOAD, accent, size = 15.dp)
+                                                        Text(
+                                                            text = "Unduh R2: ${art.fileName} (${art.sizeKb} KB)",
+                                                            color = accent,
+                                                            fontSize = 13.4.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Larger Gemini-Scale Action Row Below AI Response (40.dp touch targets, 13.5.sp text)
+                                        if (turn.text.isNotBlank()) {
+                                            Spacer(Modifier.height(14.dp))
+                                            val prevUserQ = activeThread.turns.take(idx).lastOrNull { it.isUser }?.text.orEmpty()
+
                                             LazyRow(
-                                                contentPadding = PaddingValues(end = 22.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                                contentPadding = PaddingValues(end = 18.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 item {
                                                     VectorActionChip(
                                                         glyph = if (isThisTurnSpeaking) SynapseGlyph.STOP_AUDIO else SynapseGlyph.PLAY_AUDIO,
-                                                        label = if (isThisTurnSpeaking) "Hentikan" else "Suara Lokal",
-                                                        textColor = if (isThisTurnSpeaking) emerald else ink2,
-                                                        bgColor = if (isThisTurnSpeaking) emerald.copy(alpha = 0.16f) else bgSubtle,
+                                                        label = if (isThisTurnSpeaking) "Hentikan" else "Dengarkan",
+                                                        textColor = if (isThisTurnSpeaking) emerald else ink1,
+                                                        bgColor = if (isThisTurnSpeaking) emerald.copy(alpha = 0.18f) else bgSubtle,
                                                         bold = isThisTurnSpeaking
                                                     ) {
                                                         if (isThisTurnSpeaking) voiceEngine?.stopAll()
@@ -1119,25 +1558,25 @@ fun NexusSynapseLiquidPearlApp(
                                                     }
                                                 }
                                                 item {
-                                                    VectorActionChip(SynapseGlyph.COPY, "Salin", ink2, bgSubtle) {
+                                                    VectorActionChip(SynapseGlyph.COPY, "Salin", ink1, bgSubtle) {
                                                         clipboard.setText(AnnotatedString(SynapseMarkdownAst.stripMarkdownPlain(turn.text)))
                                                         showToast("Jawaban disalin")
                                                     }
                                                 }
                                                 item {
                                                     Box {
-                                                        VectorActionChip(SynapseGlyph.REFRESH, "Gaya", ink2, bgSubtle) {
+                                                        VectorActionChip(SynapseGlyph.REFRESH, "Ubah Gaya", ink1, bgSubtle) {
                                                             modifyMenuTurnId = turn.id
                                                         }
                                                         DropdownMenu(expanded = modifyMenuTurnId == turn.id, onDismissRequest = { modifyMenuTurnId = null }) {
                                                             listOf(
                                                                 "Lebih Ringkas" to "Ringkas jawaban di atas menjadi poin-poin inti yang padat.",
-                                                                "Lebih Detail" to "Perdalam jawaban di atas dengan contoh, tabel, atau angka konkret.",
+                                                                "Lebih Mendalam" to "Perdalam jawaban di atas dengan contoh, tabel, atau angka konkret.",
                                                                 "Lebih Santai" to "Tulis ulang jawaban di atas dengan bahasa santai dan hangat.",
-                                                                "Profesional" to "Tulis ulang jawaban di atas dengan gaya laporan eksekutif."
+                                                                "Format Eksekutif" to "Tulis ulang jawaban di atas dengan gaya laporan eksekutif."
                                                             ).forEach { (lbl, instr) ->
                                                                 DropdownMenuItem(
-                                                                    text = { Text(lbl) },
+                                                                    text = { Text(lbl, fontSize = 15.sp) },
                                                                     onClick = { modifyMenuTurnId = null; submitPrompt(instr) }
                                                                 )
                                                             }
@@ -1146,17 +1585,12 @@ fun NexusSynapseLiquidPearlApp(
                                                 }
                                                 if (prevUserQ.isNotBlank()) {
                                                     item {
-                                                        VectorActionChip(SynapseGlyph.SPARKLE, "Claude 5.5", accent, accent.copy(alpha = 0.12f), bold = true) {
+                                                        VectorActionChip(SynapseGlyph.SPARKLE, "Sonnet 5.5", accent, accent.copy(alpha = 0.14f), bold = true) {
                                                             submitPrompt(prevUserQ, "claude-sonnet-5-5", skipUserBubble = true)
                                                         }
                                                     }
                                                     item {
-                                                        VectorActionChip(SynapseGlyph.SPARKLE, "GPT-6 Luna", accent, accent.copy(alpha = 0.12f), bold = true) {
-                                                            submitPrompt(prevUserQ, "gpt-6-luna", skipUserBubble = true)
-                                                        }
-                                                    }
-                                                    item {
-                                                        VectorActionChip(SynapseGlyph.COUNCIL, "Sidang 3-Cortex", accent, accent.copy(alpha = 0.12f), bold = true) {
+                                                        VectorActionChip(SynapseGlyph.COUNCIL, "Sidang 3-Cortex", accent, accent.copy(alpha = 0.14f), bold = true) {
                                                             submitPrompt(prevUserQ, "council", skipUserBubble = true)
                                                         }
                                                     }
@@ -1167,7 +1601,7 @@ fun NexusSynapseLiquidPearlApp(
                                                     }
                                                 }
                                                 item {
-                                                    VectorActionChip(SynapseGlyph.PDF_DOC, "Simpan PDF", ink2, bgSubtle) {
+                                                    VectorActionChip(SynapseGlyph.PDF_DOC, "PDF", ink2, bgSubtle) {
                                                         scope.launch {
                                                             SynapsePdfExporter.exportTurnToPdfDownloads(context, activeThread.title, turn.text, turn.meta)
                                                                 .onSuccess { fName -> showToast("Tersimpan di Unduhan: $fName") }
@@ -1181,13 +1615,6 @@ fun NexusSynapseLiquidPearlApp(
                                                     }
                                                 }
                                             }
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.CenterEnd)
-                                                    .width(18.dp)
-                                                    .height(28.dp)
-                                                    .background(Brush.horizontalGradient(listOf(Color.Transparent, bgApp)))
-                                            )
                                         }
                                     }
                                 }
@@ -1195,940 +1622,1043 @@ fun NexusSynapseLiquidPearlApp(
                         }
                     }
                 }
-            }
 
-            if (toastMsg.isNotBlank()) {
-                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), contentAlignment = Alignment.Center) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(ink1)
-                            .padding(horizontal = 16.dp, vertical = 7.dp)
-                    ) {
-                        Text(toastMsg, color = bgApp, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                if (toastMsg.isNotBlank()) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(ink1)
+                                .padding(horizontal = 18.dp, vertical = 9.dp)
+                        ) {
+                            Text(toastMsg, color = bgApp, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
-            }
 
-            // Glassmorphic Attachment & Vault Sheet
-            AnimatedVisibility(visible = showPlusSheet) {
+                // Gemini "+" Tools & Attachment Sheet
+                AnimatedVisibility(visible = showPlusSheet) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(bgCard)
+                            .border(1.dp, borderCol, RoundedCornerShape(26.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = { filePickerLauncher.launch("image/*") },
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) {
+                                Text("Gambar / Foto", fontSize = 14.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { filePickerLauncher.launch("*/*") },
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) {
+                                Text("File / PDF / Kode", fontSize = 14.sp)
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    requestPdfR2 = !requestPdfR2
+                                    showToast(if (requestPdfR2) "Sintesis Laporan PDF Brankas R2 aktif" else "Sintesis PDF R2 dimatikan")
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) {
+                                Text(
+                                    text = if (requestPdfR2) "Laporan PDF R2: ON" else "Laporan PDF R2: OFF",
+                                    fontSize = 13.8.sp,
+                                    color = if (requestPdfR2) emerald else ink1
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    showPlusSheet = false
+                                    vaultInitialTab = 0
+                                    showMemoryExplorer = true
+                                    refreshVaultExplorer()
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) {
+                                Text("Peta Ilmu 60fps", fontSize = 14.sp)
+                            }
+                        }
+                    }
+                }
+
+                // 3. LARGE GOOGLE GEMINI BOTTOM CAPSULE COMPOSER (17.sp Input + 46.dp Touch Buttons!)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(bgCard)
-                        .border(1.dp, borderCol, RoundedCornerShape(24.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(30.dp))
+                        .background(bgGlass)
+                        .border(1.dp, borderCol, RoundedCornerShape(30.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { filePickerLauncher.launch("image/*") }, modifier = Modifier.weight(1f)) {
-                            Text("Gambar / Screenshot", fontSize = 12.sp)
-                        }
-                        OutlinedButton(onClick = { filePickerLauncher.launch("*/*") }, modifier = Modifier.weight(1f)) {
-                            Text("Dokumen / PDF / Kode", fontSize = 12.sp)
-                        }
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                requestPdfR2 = !requestPdfR2
-                                showToast(if (requestPdfR2) "Sintesis Laporan PDF Brankas R2 aktif" else "Sintesis PDF R2 dimatikan")
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(if (requestPdfR2) "Artefak PDF R2: ON" else "Artefak PDF R2: OFF", fontSize = 12.sp, color = if (requestPdfR2) emerald else ink1)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                showPlusSheet = false
-                                showMemoryExplorer = true
-                                refreshVaultExplorer()
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Brankas Memori 3-Tab", fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-
-            // 5. Floating Glassmorphic Capsule Composer with Embedded Prismatic Thin-Film Voice Bubble
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(bgGlass)
-                    .border(1.dp, borderCol, RoundedCornerShape(28.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (isCopyingAttachment) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(bgSubtle)
-                            .padding(horizontal = 11.dp, vertical = 7.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Menyiapkan lampiran ke Brankas R2...", color = ink2, fontSize = 12.2.sp)
-                        Text(
-                            text = "Batal",
-                            color = Color(0xFFE11D48),
-                            fontSize = 12.2.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clickable { uploadJob?.cancel() }
-                        )
-                    }
-                } else if (pendingAttachment != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(accent.copy(alpha = 0.12f))
-                            .padding(horizontal = 11.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = pendingAttachment?.displayName.orEmpty(),
-                            color = accent,
-                            fontSize = 12.2.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .padding(start = 8.dp)
-                                .clickable { pendingAttachment = null }
-                        ) {
-                            SynapseVectorIcon(SynapseGlyph.CLOSE, ink2, size = 13.dp)
-                        }
-                    }
-                }
-
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    if (input.isEmpty()) {
-                        Text("Diskusi kerja, belajar, atau tanya apa saja...", color = ink2, fontSize = 15.sp)
-                    }
-                    BasicTextField(
-                        value = input,
-                        onValueChange = { input = it },
-                        textStyle = TextStyle(color = ink1, fontSize = 15.2.sp, lineHeight = 21.sp),
-                        cursorBrush = SolidColor(accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = {
-                            val q = input
-                            val alts = pendingSttAlternatives
-                            input = ""
-                            pendingSttAlternatives = emptyList()
-                            submitPrompt(q, sttAlternatives = alts)
-                        }),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 26.dp, max = 114.dp)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(bgSubtle)
-                                .clickable { showPlusSheet = !showPlusSheet },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            SynapseVectorIcon(SynapseGlyph.PLUS, ink1, size = 15.dp)
-                        }
-
-                        val memColor = if (incognito) amber else emerald
+                    if (isCopyingAttachment) {
                         Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(memColor.copy(alpha = 0.14f))
-                                .border(1.dp, memColor.copy(alpha = 0.38f), CircleShape)
-                                .clickable {
-                                    incognito = !incognito
-                                    showToast(
-                                        if (incognito) "Mode Tanpa Memori aktif"
-                                        else "Memori Hibrida 3-Lapis aktif kembali"
-                                    )
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(bgSubtle)
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            SynapseVectorIcon(
-                                if (incognito) SynapseGlyph.SHIELD_INCOG else SynapseGlyph.SHIELD_MEM,
-                                memColor,
-                                size = 13.dp
-                            )
+                            Text("Menyiapkan lampiran ke Brankas R2...", color = ink2, fontSize = 13.8.sp)
                             Text(
-                                text = if (incognito) "Incognito" else "Memori",
-                                color = memColor,
-                                fontSize = 11.8.sp,
-                                fontWeight = FontWeight.Bold
+                                text = "Batal",
+                                color = Color(0xFFE11D48),
+                                fontSize = 13.8.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { uploadJob?.cancel() }
                             )
                         }
-
+                    } else if (pendingAttachment != null) {
                         Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(bgSubtle)
-                                .clickable {
-                                    showMemoryExplorer = true
-                                    refreshVaultExplorer()
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(accent.copy(alpha = 0.14f))
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            SynapseVectorIcon(SynapseGlyph.VAULT, ink2, size = 13.dp)
-                            Text("Brankas", color = ink2, fontSize = 11.6.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = pendingAttachment?.displayName.orEmpty(),
+                                color = accent,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .padding(start = 10.dp)
+                                    .clickable { pendingAttachment = null }
+                            ) {
+                                SynapseVectorIcon(SynapseGlyph.CLOSE, ink2, size = 16.dp)
+                            }
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
+                    // Live Link Reader Indicator inside Composer whenever a URL is pasted!
+                    if (liveComposerLinks.isNotEmpty()) {
+                        Row(
                             modifier = Modifier
-                                .size(35.dp)
-                                .clip(CircleShape)
-                                .background(if (voiceState == "LISTENING") accent.copy(alpha = 0.22f) else bgSubtle)
-                                .clickable { onStartListening() },
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(accent.copy(alpha = 0.12f))
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            SynapseVectorIcon(SynapseGlyph.MIC, if (voiceState == "LISTENING") accent else ink1, size = 16.dp)
+                            GeminiGlyphIcon(GeminiGlyph.LINK_GLOBE, accent, size = 16.dp)
+                            Text(
+                                text = "Siap membaca ${liveComposerLinks.first().label} otomatis",
+                                color = accent,
+                                fontSize = 13.2.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp)
+                    ) {
+                        if (input.isEmpty()) {
+                            Text(
+                                text = "Minta Nexus Synapse atau tempel link...",
+                                color = ink2,
+                                fontSize = 16.8.sp
+                            )
+                        }
+                        BasicTextField(
+                            value = input,
+                            onValueChange = { input = it },
+                            textStyle = TextStyle(color = ink1, fontSize = 17.sp, lineHeight = 24.sp),
+                            cursorBrush = SolidColor(accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = {
+                                val q = input
+                                val alts = pendingSttAlternatives
+                                input = ""
+                                pendingSttAlternatives = emptyList()
+                                submitPrompt(q, sttAlternatives = alts)
+                            }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 32.dp, max = 136.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(bgSubtle)
+                                    .clickable { showPlusSheet = !showPlusSheet },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                SynapseVectorIcon(SynapseGlyph.PLUS, ink1, size = 21.dp)
+                            }
+
+                            val memColor = if (incognito) amber else emerald
+                            Row(
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .clip(CircleShape)
+                                    .background(memColor.copy(alpha = 0.15f))
+                                    .border(1.dp, memColor.copy(alpha = 0.40f), CircleShape)
+                                    .clickable {
+                                        incognito = !incognito
+                                        showToast(
+                                            if (incognito) "Mode Tanpa Memori aktif"
+                                            else "Memori Hibrida 3-Lapis aktif kembali"
+                                        )
+                                    }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                SynapseVectorIcon(
+                                    if (incognito) SynapseGlyph.SHIELD_INCOG else SynapseGlyph.SHIELD_MEM,
+                                    memColor,
+                                    size = 16.dp
+                                )
+                                Text(
+                                    text = if (incognito) "Incognito" else "Memori",
+                                    color = memColor,
+                                    fontSize = 13.6.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
 
-                        if (input.isNotBlank() || pendingAttachment != null) {
-                            Row(
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
                                 modifier = Modifier
+                                    .size(46.dp)
                                     .clip(CircleShape)
-                                    .background(accent)
-                                    .clickable(enabled = !isSending && !isCopyingAttachment) {
-                                        val q = input.ifBlank { "Analisis lampiran ini." }
-                                        val alts = pendingSttAlternatives
-                                        input = ""
-                                        pendingSttAlternatives = emptyList()
-                                        submitPrompt(q, sttAlternatives = alts)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    .background(if (voiceState == "LISTENING") accent.copy(alpha = 0.24f) else bgSubtle)
+                                    .clickable { onStartListening() },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text("Kirim", color = Color.White, fontSize = 12.6.sp, fontWeight = FontWeight.Bold)
-                                SynapseVectorIcon(SynapseGlyph.SEND_UP, Color.White, size = 14.dp)
-                            }
-                        } else {
-                            // Prismatic Thin-Film Bubble Live Voice Pill
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF0A0F1D))
-                                    .border(
-                                        1.dp,
-                                        Brush.linearGradient(listOf(Color(0xFF38BDF8), Color(0xFFF97316), Color(0xFF8B5CF6))),
-                                        CircleShape
-                                    )
-                                    .clickable {
-                                        showLiveOverlay = true
-                                        onStartListening()
-                                    }
-                                    .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                PrismaticThinFilmBubbleCanvas(
-                                    voiceState = voiceState,
-                                    amplitude01 = voiceAmplitude01,
-                                    diameter = 26.dp,
-                                    miniMode = true
+                                SynapseVectorIcon(
+                                    SynapseGlyph.MIC,
+                                    if (voiceState == "LISTENING") accent else ink1,
+                                    size = 21.dp
                                 )
-                                Text("Live", color = Color.White, fontSize = 12.4.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            if (input.isNotBlank() || pendingAttachment != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(CircleShape)
+                                        .background(accent)
+                                        .clickable(enabled = !isSending && !isCopyingAttachment) {
+                                            val q = input.ifBlank { "Analisis lampiran ini." }
+                                            val alts = pendingSttAlternatives
+                                            input = ""
+                                            pendingSttAlternatives = emptyList()
+                                            submitPrompt(q, sttAlternatives = alts)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    SynapseVectorIcon(SynapseGlyph.SEND_UP, Color.White, size = 20.dp)
+                                }
+                            } else {
+                                // Large Gemini Live Voice Pill (46.dp height)
+                                Row(
+                                    modifier = Modifier
+                                        .height(46.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF0A0F1D))
+                                        .border(
+                                            1.2.dp,
+                                            Brush.linearGradient(listOf(Color(0xFF38BDF8), Color(0xFFF97316), Color(0xFF8B5CF6))),
+                                            CircleShape
+                                        )
+                                        .clickable {
+                                            showLiveOverlay = true
+                                            onStartListening()
+                                        }
+                                        .padding(start = 8.dp, end = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    PrismaticThinFilmBubbleCanvas(
+                                        voiceState = voiceState,
+                                        amplitude01 = voiceAmplitude01,
+                                        diameter = 30.dp,
+                                        miniMode = true
+                                    )
+                                    Text("Live", color = Color.White, fontSize = 14.8.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // 6. Full-Screen 60fps Prismatic Thin-Film Voice Focus Stage (Synapse Live)
-        if (showLiveOverlay) {
-            val lastAssistantText = activeThread.turns.lastOrNull { !it.isUser }?.text
-                ?.let { SynapseMarkdownAst.stripMarkdownPlain(it) }
-                .orEmpty()
-            val waitingForOnboardingReply = lastAssistantText.trimEnd().endsWith("?") && voiceState == "LISTENING"
+            // 4. FULL-SCREEN 60FPS PRISMATIC VOICE STAGE (SYNAPSE LIVE)
+            if (showLiveOverlay) {
+                val lastAssistantText = activeThread.turns.lastOrNull { !it.isUser }?.text
+                    ?.let { SynapseMarkdownAst.stripMarkdownPlain(it) }
+                    .orEmpty()
+                val waitingForOnboardingReply = lastAssistantText.trimEnd().endsWith("?") && voiceState == "LISTENING"
 
-            Box(modifier = Modifier.fillMaxSize().background(Color(0xFF05070C))) {
+                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF05070C))) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .systemBarsPadding()
+                            .padding(horizontal = 22.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("Synapse Live · Multi-Agent", color = Color(0xFFF8FAFC), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                Text(
+                                    text = voiceEngine?.activeEngineBadge() ?: "TTS Neural Lokal (\$0)",
+                                    color = Color(0xFF34D399),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF11192B))
+                                    .border(1.dp, Color(0x3338BDF8), CircleShape)
+                                    .clickable {
+                                        handsFreeLive = !handsFreeLive
+                                        voiceEngine?.continuousHandsFree = handsFreeLive
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = if (handsFreeLive) "Hands-Free: ON" else "Hands-Free: OFF",
+                                    color = if (handsFreeLive) Color(0xFF7DD3FC) else Color(0xFF94A3B8),
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .padding(vertical = 8.dp)
+                                .clickable { onStartListening() }
+                        ) {
+                            PrismaticThinFilmBubbleCanvas(
+                                voiceState = voiceState,
+                                amplitude01 = voiceAmplitude01,
+                                diameter = 240.dp,
+                                miniMode = false
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = when {
+                                    waitingForOnboardingReply -> "Mendengarkan jawaban konteks hidupmu (otomatis disimpan)..."
+                                    voiceState == "LISTENING" -> "Mendengarkan... silakan bicara santai"
+                                    voiceState == "THINKING" || isSending -> "Multi-Agent sedang menyusun jawaban utuh..."
+                                    voiceState == "SPEAKING" -> "Berbicara (ketuk gelembung atau Sela untuk memotong)"
+                                    else -> "Ketuk gelembung prismatik atau Bicara untuk ngobrol"
+                                },
+                                color = if (waitingForOnboardingReply) Color(0xFF34D399) else Color(0xFF7DD3FC),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(10.dp))
+
+                            if (partialCaption.isNotBlank() && (voiceState == "LISTENING" || voiceState == "THINKING")) {
+                                Text(
+                                    text = "\"$partialCaption\"",
+                                    color = Color(0xFFF1F5F9),
+                                    fontSize = 17.sp,
+                                    lineHeight = 24.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp)
+                                )
+                                Spacer(Modifier.height(8.dp))
+                            }
+
+                            if (lastAssistantText.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(Color(0xFF0C1220))
+                                        .border(1.dp, Color(0x2494A3B8), RoundedCornerShape(20.dp))
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(16.dp)
+                                ) {
+                                    Text(
+                                        text = lastAssistantText,
+                                        color = Color(0xFFE2E8F0),
+                                        fontSize = 16.sp,
+                                        lineHeight = 24.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Button(
+                                onClick = { onStartListening() },
+                                modifier = Modifier.weight(1f).height(52.dp)
+                            ) {
+                                Text(if (voiceState == "SPEAKING") "Sela & Bicara" else "Bicara", fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { voiceEngine?.stopAll() },
+                                modifier = Modifier.weight(1f).height(52.dp)
+                            ) {
+                                Text("Jeda", fontSize = 15.5.sp, color = Color.White)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    voiceEngine?.stopAll()
+                                    showLiveOverlay = false
+                                },
+                                modifier = Modifier.weight(1f).height(52.dp)
+                            ) {
+                                Text("Tutup", fontSize = 15.5.sp, color = Color(0xFFFB7185))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. CANVAS ARTIFACT PREVIEW
+            if (canvasPreview != null) {
+                val (lang, code) = canvasPreview!!
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .background(bgApp)
                         .systemBarsPadding()
-                        .padding(horizontal = 22.dp, vertical = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text("Synapse Live · Multi-Agent", color = Color(0xFFF8FAFC), fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text(
-                                text = voiceEngine?.activeEngineBadge() ?: "TTS Neural Lokal (\$0)",
-                                color = Color(0xFF34D399),
-                                fontSize = 11.4.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                        Text("Nexus Canvas (${lang.uppercase(Locale.US)})", color = ink1, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                clipboard.setText(AnnotatedString(code))
+                                showToast("Isi Canvas disalin")
+                            }) { Text("Salin", fontSize = 14.sp) }
+                            Button(onClick = { canvasPreview = null }) { Text("Tutup", fontSize = 14.sp) }
                         }
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color(0xFF11192B))
-                                .border(1.dp, Color(0x3338BDF8), CircleShape)
-                                .clickable {
-                                    handsFreeLive = !handsFreeLive
-                                    voiceEngine?.continuousHandsFree = handsFreeLive
+                    }
+                    if (lang.equals("html", true) || lang.equals("svg", true)) {
+                        AndroidView(
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    settings.javaScriptEnabled = false
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+                                    }
+                                    loadDataWithBaseURL(null, code, "text/html", "UTF-8", null)
                                 }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = if (handsFreeLive) "Hands-Free: ON" else "Hands-Free: OFF",
-                                color = if (handsFreeLive) Color(0xFF7DD3FC) else Color(0xFF94A3B8),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-
-                    // 60fps Interactive Prismatic Thin-Film Bubble Centerpiece
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .padding(vertical = 8.dp)
-                            .clickable {
-                                if (voiceState == "SPEAKING") onStartListening() else onStartListening()
-                            }
-                    ) {
-                        PrismaticThinFilmBubbleCanvas(
-                            voiceState = voiceState,
-                            amplitude01 = voiceAmplitude01,
-                            diameter = 232.dp,
-                            miniMode = false
-                        )
-                    }
-
-                    // Full Scrollable Live Transcript (Zero 7-line cutoff!)
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = when {
-                                waitingForOnboardingReply -> "Mendengarkan jawaban konteks hidupmu (otomatis disimpan)..."
-                                voiceState == "LISTENING" -> "Mendengarkan... silakan bicara santai"
-                                voiceState == "THINKING" || isSending -> "Multi-Agent sedang menyusun jawaban utuh..."
-                                voiceState == "SPEAKING" -> "Berbicara (ketuk gelembung atau Sela untuk memotong)"
-                                else -> "Ketuk gelembung prismatik atau Bicara untuk ngobrol"
                             },
-                            color = if (waitingForOnboardingReply) Color(0xFF34D399) else Color(0xFF7DD3FC),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
                         )
-                        Spacer(Modifier.height(10.dp))
-
-                        if (partialCaption.isNotBlank() && (voiceState == "LISTENING" || voiceState == "THINKING")) {
-                            Text(
-                                text = "\"$partialCaption\"",
-                                color = Color(0xFF93C5FD),
-                                fontSize = 13.5.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(bottom = 8.dp)
-                            )
-                        }
-
-                        val liveDisplay = lastAssistantText.ifBlank {
-                            "Percakapan suara dua arah Bahasa Indonesia dengan TTS Neural Lokal 0-token, korelasi fisiologi Gayuh Health 69 hari, dan Active Context Onboarding."
-                        }
+                    } else {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(Color(0xFF0B111E))
-                                .border(1.dp, Color(0x2294A3B8), RoundedCornerShape(18.dp))
+                                .background(bgCard)
+                                .border(1.dp, borderCol, RoundedCornerShape(18.dp))
                                 .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 13.dp)
+                                .padding(18.dp)
                         ) {
-                            Text(
-                                text = liveDisplay,
-                                color = Color(0xFFE2E8F0),
-                                fontSize = 15.4.sp,
-                                lineHeight = 23.5.sp,
-                                textAlign = TextAlign.Start
+                            RichMarkdownAndVisualContent(
+                                rawMarkdown = code,
+                                visualBlocksJson = "",
+                                ink1 = ink1,
+                                ink2 = ink2,
+                                accent = accent,
+                                bgCard = bgCard,
+                                bgSubtle = bgSubtle,
+                                borderCol = borderCol,
+                                onOpenCanvas = { _, _ -> },
+                                onCopyText = { txt, msg ->
+                                    clipboard.setText(AnnotatedString(txt))
+                                    showToast(msg)
+                                }
                             )
                         }
                     }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color(0xFF2563EB))
-                                .clickable { onStartListening() }
-                                .padding(horizontal = 18.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            SynapseVectorIcon(SynapseGlyph.MIC, Color.White, size = 16.dp)
-                            Text(if (voiceState == "SPEAKING") "Sela" else "Bicara", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color(0xFF151E30))
-                                .border(1.dp, Color(0x3394A3B8), CircleShape)
-                                .clickable { voiceEngine?.stopAll() }
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            SynapseVectorIcon(SynapseGlyph.PAUSE, Color(0xFFE2E8F0), size = 15.dp)
-                            Text("Tahan", color = Color(0xFFE2E8F0), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color(0xFFE11D48))
-                                .clickable {
-                                    voiceEngine?.stopAll()
-                                    showLiveOverlay = false
-                                }
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            SynapseVectorIcon(SynapseGlyph.CLOSE, Color.White, size = 14.dp)
-                            Text("Akhiri", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                        }
-                    }
                 }
             }
-        }
 
-        // 7. Canvas Sandbox Preview
-        if (canvasPreview != null) {
-            val (lang, code) = canvasPreview!!
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(bgApp)
-                    .systemBarsPadding()
-                    .padding(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Canvas (${lang.uppercase()})", color = ink1, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                SynapsePdfExporter.exportTurnToPdfDownloads(context, activeThread.title, code, "Canvas ${lang.uppercase()}")
-                                    .onSuccess { fName -> showToast("Tersimpan di Unduhan: $fName") }
-                                    .onFailure { e -> showToast("Gagal ekspor PDF: ${e.message}") }
-                            }
-                        }) {
-                            Text("Simpan PDF", fontSize = 12.sp)
-                        }
-                        Button(onClick = { canvasPreview = null }) { Text("Tutup") }
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                if (lang in listOf("html", "svg", "xml")) {
-                    val safeHtml = remember(code) {
-                        val csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;\">"
-                        val vp = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">"
-                        if (code.contains("<head", ignoreCase = true)) {
-                            code.replaceFirst(Regex("(?i)<head[^>]*>"), "$0$csp$vp")
-                        } else {
-                            "<!DOCTYPE html><html><head>$csp$vp</head><body style=\"margin:12px;font-family:sans-serif;\">$code</body></html>"
-                        }
-                    }
-                    AndroidView(
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                settings.allowFileAccess = false
-                                settings.allowContentAccess = false
-                                settings.setSupportMultipleWindows(false)
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
-                                }
-                                loadDataWithBaseURL("about:blank", safeHtml, "text/html", "UTF-8", null)
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(bgCard)
-                            .border(1.dp, borderCol, RoundedCornerShape(16.dp))
-                            .verticalScroll(rememberScrollState())
-                            .padding(16.dp)
-                    ) {
-                        RichMarkdownAndVisualContent(
-                            rawMarkdown = code,
-                            visualBlocksJson = "",
-                            ink1 = ink1,
-                            ink2 = ink2,
-                            accent = accent,
-                            bgCard = bgCard,
-                            bgSubtle = bgSubtle,
-                            borderCol = borderCol,
-                            onOpenCanvas = { _, _ -> },
-                            onCopyText = { txt, msg ->
-                                clipboard.setText(AnnotatedString(txt))
-                                showToast(msg)
-                            }
-                        )
-                    }
-                }
-            }
-        }
-
-        // 8. Pin Memory Dialog
-        if (pinDialogDraft != null) {
-            var scopeSel by remember(pinDialogDraft) { mutableStateOf(pinDialogDraft!!.first) }
-            var factText by remember(pinDialogDraft) { mutableStateOf(pinDialogDraft!!.second) }
-            val scopes = listOf("GLOBAL", "BIOLAB", "SYSTEM_ARCH", "FINANCE", "CONTENT")
-            AlertDialog(
-                onDismissRequest = { pinDialogDraft = null },
-                title = { Text("Sematkan ke Memori Vektor Global") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(scopes) { sc ->
-                                val sel = sc == scopeSel
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (sel) accent.copy(alpha = 0.16f) else bgSubtle)
-                                        .border(1.dp, if (sel) accent else borderCol, CircleShape)
-                                        .clickable { scopeSel = sc }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(sc, color = if (sel) accent else ink2, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            // 6. PIN MEMORY DIALOG
+            if (pinDialogDraft != null) {
+                var scopeSel by remember(pinDialogDraft) { mutableStateOf(pinDialogDraft!!.first) }
+                var factText by remember(pinDialogDraft) { mutableStateOf(pinDialogDraft!!.second) }
+                val scopes = listOf("GLOBAL", "BIOLAB", "SYSTEM_ARCH", "FINANCE", "CONTENT")
+                AlertDialog(
+                    onDismissRequest = { pinDialogDraft = null },
+                    title = { Text("Sematkan ke Memori Vektor Global") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(scopes) { sc ->
+                                    val sel = sc == scopeSel
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (sel) accent.copy(alpha = 0.16f) else bgSubtle)
+                                            .border(1.dp, if (sel) accent else borderCol, CircleShape)
+                                            .clickable { scopeSel = sc }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(sc, color = if (sel) accent else ink2, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
-                        }
-                        OutlinedTextField(
-                            value = factText,
-                            onValueChange = { factText = it },
-                            label = { Text("Fakta yang dikunci lintas semua agen") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { pinDialogDraft = null }) { Text("Batal") }
-                },
-                confirmButton = {
-                    Button(onClick = {
-                        val toSave = factText.trim()
-                        val targetScope = scopeSel
-                        pinDialogDraft = null
-                        scope.launch {
-                            val ok = cloud.addOrPinHabit(baseUrl, secret, targetScope, toSave, pinned = true)
-                            showToast(if (ok) "Tersimpan di Memori Global ($targetScope)" else "Gagal menyimpan memori")
-                        }
-                    }) {
-                        Text("Simpan Global")
-                    }
-                }
-            )
-        }
-
-        // 9. 3-Tab Hybrid Memory Vault Explorer (Profil & Rutinitas | Diskusi & Belajar | 69+ Hari Kesehatan)
-        if (showMemoryExplorer) {
-            ThreeLayerVaultExplorerSheet(
-                snapshot = vaultSnapshot,
-                isLoading = isLoadingVault,
-                searchQuery = vaultSearchQuery,
-                onSearchChange = { vaultSearchQuery = it },
-                bgApp = bgApp,
-                bgCard = bgCard,
-                bgSubtle = bgSubtle,
-                ink1 = ink1,
-                ink2 = ink2,
-                accent = accent,
-                emerald = emerald,
-                amber = amber,
-                borderCol = borderCol,
-                onClose = { showMemoryExplorer = false },
-                onRefresh = { refreshVaultExplorer() },
-                onAddMemory = { domain, fact -> pinDialogDraft = domain to fact },
-                onConsolidate = {
-                    isLoadingVault = true
-                    scope.launch {
-                        val msg = cloud.consolidateVault(baseUrl, secret)
-                        showToast(msg)
-                        refreshVaultExplorer()
-                    }
-                },
-                onTogglePin = { item ->
-                    scope.launch {
-                        if (cloud.togglePinHabit(baseUrl, secret, item.id, !item.pinned)) refreshVaultExplorer()
-                    }
-                },
-                onEditHabit = { item, newFact ->
-                    scope.launch {
-                        if (cloud.editOrArchiveHabit(baseUrl, secret, item, newCleanFact = newFact, active = true)) {
-                            showToast("Memori diperbarui ke v${item.version + 1}")
-                            refreshVaultExplorer()
-                        }
-                    }
-                },
-                onDeleteHabit = { item ->
-                    scope.launch {
-                        if (cloud.editOrArchiveHabit(baseUrl, secret, item, active = false)) {
-                            showToast("Memori dihapus")
-                            refreshVaultExplorer()
-                        }
-                    }
-                },
-                onArchiveVector = { vec ->
-                    scope.launch {
-                        if (cloud.editOrArchiveVaultItem(baseUrl, secret, vec.id, isActive = false)) {
-                            showToast("Vektor diarsipkan")
-                            refreshVaultExplorer()
-                        }
-                    }
-                },
-                onDownloadR2Artifact = { art -> downloadAndOpenR2Artifact(art) }
-            )
-        }
-
-        // 10. Full-Screen Settings, Local Neural TTS Studio ($0) & Autonomous Focus Push Sheet
-        if (showSettings) {
-            val sysVoices = remember(showSettings) { voiceEngine?.listOfflineIndonesianVoices().orEmpty() }
-            var selectedSysVoice by remember { mutableStateOf(prefs.getString("tts_sys_voice_id", "").orEmpty()) }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(bgApp)
-                    .systemBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(13.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Nexus Synapse v1.2.1", color = ink1, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text("Liquid Pearl OS · Anti-Cutoff Neural TTS · Bilingual STT · Backend v1.7.1", color = ink2, fontSize = 11.8.sp)
-                    }
-                    Button(onClick = {
-                        prefs.edit()
-                            .putString("base_url", baseUrl.trim())
-                            .putString("hmac_secret", secret.trim())
-                            .putBoolean("tts_prefer_onnx", preferOnnxTts)
-                            .putBoolean("tts_auto_read", autoReadChatTts)
-                            .putFloat("tts_speech_rate", ttsRate)
-                            .putFloat("tts_speech_pitch", ttsPitch)
-                            .putString("tts_sys_voice_id", selectedSysVoice)
-                            .putBoolean("proactive_push_enabled", proactivePushEnabled)
-                            .apply()
-                        voiceEngine?.preferOnnxEngine = preferOnnxTts
-                        voiceEngine?.speechRate = ttsRate
-                        voiceEngine?.speechPitch = ttsPitch
-                        if (selectedSysVoice.isNotBlank()) voiceEngine?.selectSystemVoice(selectedSysVoice)
-                        SynapseProactiveCoachWorker.scheduleAutonomousCoach(context, proactivePushEnabled)
-                        showSettings = false
-                        showToast("Konfigurasi tersimpan")
-                    }) {
-                        Text("Simpan & Tutup")
-                    }
-                }
-
-                // Section A: Cloud & Wallet Telemetry
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(bgCard)
-                        .border(1.dp, borderCol, RoundedCornerShape(18.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(9.dp)
-                ) {
-                    Text("KONEKSI CLOUD & TELEMETRI KUOTA", color = accent, fontSize = 11.2.sp, fontWeight = FontWeight.Bold)
-                    OutlinedTextField(
-                        value = baseUrl,
-                        onValueChange = { baseUrl = it },
-                        label = { Text("Endpoint Tri-Core Nexus") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = secret,
-                        onValueChange = { secret = it },
-                        label = { Text("DEVICE_HMAC_SECRET atau BIOLAB_SYNC_TOKEN") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(vaultSummaryText, fontSize = 12.2.sp, color = emerald, fontWeight = FontWeight.Medium)
-                    OutlinedButton(onClick = {
-                        scope.launch {
-                            vaultSummaryText = cloud.fetchVaultSummary(baseUrl, secret)
-                            cloud.fetchProactiveCoach(baseUrl, secret, refresh = false).onSuccess { coachPulse = it }
-                        }
-                    }) {
-                        Text("Uji Koneksi & Muat Status Memori", fontSize = 12.sp)
-                    }
-                }
-
-                // Section B: Dual-Engine Local Neural TTS Studio ($0 / 0 Cloud Tokens)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(bgCard)
-                        .border(1.dp, borderCol, RoundedCornerShape(18.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("STUDIO TTS NEURAL LOKAL (\$0 / 0 TOKEN API)", color = emerald, fontSize = 11.2.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = "Mesin Aktif: ${voiceEngine?.activeEngineBadge() ?: "Neural Lokal"}",
-                        color = ink1,
-                        fontSize = 13.2.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Prioritaskan Mesin Neural .ONNX Mandiri", color = ink1, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text("Sherpa-ONNX Piper VITS Bahasa Indonesia + fallback neural sistem", color = ink2, fontSize = 11.4.sp)
-                        }
-                        Switch(
-                            checked = preferOnnxTts,
-                            onCheckedChange = {
-                                preferOnnxTts = it
-                                voiceEngine?.preferOnnxEngine = it
-                            }
-                        )
-                    }
-
-                    // ONNX Model Pack Installer Card
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(bgSubtle)
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        Text(
-                            text = if (onnxInstalled) "Paket Suara Neural .ONNX Bahasa Indonesia: TERPASANG (Offline Mandiri)"
-                            else "Paket Suara Neural .ONNX Bahasa Indonesia (Piper VITS id_ID · ~64 MB)",
-                            color = if (onnxInstalled) emerald else ink1,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (onnxDownloadStatus.isNotBlank()) {
-                            Text(onnxDownloadStatus, color = ink2, fontSize = 11.6.sp)
-                        }
-                        if (isDownloadingOnnx) {
-                            LinearProgressIndicator(
-                                progress = { (onnxDownloadPct / 100f).coerceIn(0f, 1f) },
+                            OutlinedTextField(
+                                value = factText,
+                                onValueChange = { factText = it },
+                                label = { Text("Fakta yang dikunci lintas semua agen") },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!onnxInstalled) {
-                                Button(
-                                    enabled = !isDownloadingOnnx,
-                                    onClick = {
-                                        isDownloadingOnnx = true
-                                        onnxDownloadPct = 1
-                                        voiceEngine?.downloadIndonesianOnnxModel(
-                                            onProgress = { pct, st ->
-                                                onnxDownloadPct = pct
-                                                onnxDownloadStatus = st
-                                            },
-                                            onDone = { ok, msg ->
-                                                isDownloadingOnnx = false
-                                                onnxInstalled = ok || (voiceEngine?.isOnnxModelInstalled() == true)
-                                                onnxDownloadStatus = msg
-                                                showToast(msg)
-                                            }
-                                        )
-                                    }
-                                ) {
-                                    Text("Unduh Model .ONNX Offline", fontSize = 12.sp)
-                                }
-                            } else {
-                                OutlinedButton(onClick = {
-                                    voiceEngine?.deleteIndonesianOnnxModel()
-                                    onnxInstalled = false
-                                    onnxDownloadStatus = "Model .onnx dihapus; menggunakan suara neural offline sistem."
-                                }) {
-                                    Text("Hapus Model .ONNX", fontSize = 11.8.sp)
-                                }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pinDialogDraft = null }) { Text("Batal") }
+                    },
+                    confirmButton = {
+                        Button(onClick = {
+                            val toSave = factText.trim()
+                            val targetScope = scopeSel
+                            pinDialogDraft = null
+                            scope.launch {
+                                val ok = cloud.addOrPinHabit(baseUrl, secret, targetScope, toSave, pinned = true)
+                                showToast(if (ok) "Tersimpan di Memori Global ($targetScope)" else "Gagal menyimpan memori")
                             }
-                            OutlinedButton(onClick = {
-                                voiceEngine?.speechRate = ttsRate
-                                voiceEngine?.speechPitch = ttsPitch
-                                voiceEngine?.speakFullTurn(
-                                    "tts_test",
-                                    "Halo Gayuh, mesin suara neural lokal Nexus Synapse siap menemani fokus kerja dan diskusi belajarmu tanpa memakan token cloud.",
-                                    false
-                                )
-                            }) {
-                                Text("Uji Suara Lokal", fontSize = 12.sp)
-                            }
+                        }) {
+                            Text("Simpan Global")
                         }
                     }
+                )
+            }
 
-                    Text("Kecepatan Bicara: ${"%.2f".format(Locale.US, ttsRate)}x", color = ink1, fontSize = 12.4.sp, fontWeight = FontWeight.Medium)
-                    Slider(
-                        value = ttsRate,
-                        onValueChange = { ttsRate = it; voiceEngine?.speechRate = it },
-                        valueRange = 0.85f..1.35f
-                    )
-
-                    Text("Nada Suara (Pitch): ${"%.2f".format(Locale.US, ttsPitch)}x", color = ink1, fontSize = 12.4.sp, fontWeight = FontWeight.Medium)
-                    Slider(
-                        value = ttsPitch,
-                        onValueChange = { ttsPitch = it; voiceEngine?.speechPitch = it },
-                        valueRange = 0.85f..1.15f
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Bacakan Jawaban Teks Otomatis", color = ink1, fontSize = 13.sp)
-                        Switch(checked = autoReadChatTts, onCheckedChange = { autoReadChatTts = it })
-                    }
-
-                    if (sysVoices.isNotEmpty()) {
-                        Text("Pilihan Karakter Suara Neural Sistem (${sysVoices.size} tersedia):", color = ink2, fontSize = 11.8.sp)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            items(sysVoices.take(8)) { sv ->
-                                val sel = sv.id == selectedSysVoice
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (sel) accent.copy(alpha = 0.18f) else bgSubtle)
-                                        .border(1.dp, if (sel) accent else borderCol, CircleShape)
-                                        .clickable {
-                                            selectedSysVoice = sv.id
-                                            voiceEngine?.selectSystemVoice(sv.id)
+            // 7. 4-TAB KNOWLEDGE CONSTELLATION GRAPH 60FPS & HYBRID VAULT EXPLORER
+            if (showMemoryExplorer) {
+                ThreeLayerVaultExplorerSheet(
+                    initialTab = vaultInitialTab,
+                    snapshot = vaultSnapshot,
+                    wikiGraph = wikiGraphPayload,
+                    isDaylightTheme = isDaylightTheme,
+                    isLoading = isLoadingVault,
+                    searchQuery = vaultSearchQuery,
+                    onSearchChange = { vaultSearchQuery = it },
+                    bgApp = bgApp,
+                    bgCard = bgCard,
+                    bgSubtle = bgSubtle,
+                    ink1 = ink1,
+                    ink2 = ink2,
+                    accent = accent,
+                    emerald = emerald,
+                    amber = amber,
+                    borderCol = borderCol,
+                    onClose = { showMemoryExplorer = false },
+                    onRefresh = { refreshVaultExplorer() },
+                    onAddMemory = { domain, fact -> pinDialogDraft = domain to fact },
+                    onConsolidate = {
+                        isLoadingVault = true
+                        scope.launch {
+                            val msg = cloud.consolidateVault(baseUrl, secret)
+                            showToast(msg)
+                            refreshVaultExplorer()
+                        }
+                    },
+                    onTogglePin = { item ->
+                        scope.launch {
+                            if (cloud.togglePinHabit(baseUrl, secret, item.id, !item.pinned)) refreshVaultExplorer()
+                        }
+                    },
+                    onEditHabit = { item, newFact ->
+                        scope.launch {
+                            if (cloud.editOrArchiveHabit(baseUrl, secret, item, newCleanFact = newFact, active = true)) {
+                                showToast("Memori diperbarui ke v${item.version + 1}")
+                                refreshVaultExplorer()
+                            }
+                        }
+                    },
+                    onDeleteHabit = { item ->
+                        scope.launch {
+                            if (cloud.editOrArchiveHabit(baseUrl, secret, item, active = false)) {
+                                showToast("Memori dihapus")
+                                refreshVaultExplorer()
+                            }
+                        }
+                    },
+                    onArchiveVector = { vec ->
+                        scope.launch {
+                            if (cloud.editOrArchiveVaultItem(baseUrl, secret, vec.id, isActive = false)) {
+                                showToast("Vektor diarsipkan")
+                                refreshVaultExplorer()
+                            }
+                        }
+                    },
+                    onDownloadR2Artifact = { art -> downloadAndOpenR2Artifact(art) },
+                    onCompileNewWikiTopic = { topic, notes ->
+                        isLoadingVault = true
+                        showToast("Mengompilasi halaman Wiki & merajut Wikilinks...")
+                        scope.launch {
+                            cloud.compileWikiTopic(baseUrl, secret, topic, notes)
+                                .onSuccess { g ->
+                                    wikiGraphPayload = g
+                                    showToast("Halaman [[$topic]] terhubung ke Peta Konstelasi!")
+                                }
+                                .onFailure { e -> showToast(e.message ?: "Gagal kompilasi Wiki") }
+                            isLoadingVault = false
+                        }
+                    },
+                    onSaveEditedWikiMarkdown = { node, newMd ->
+                        isLoadingVault = true
+                        scope.launch {
+                            cloud.saveWikiMarkdown(baseUrl, secret, node, newMd)
+                                .onSuccess { g ->
+                                    wikiGraphPayload = g
+                                    showToast("Halaman [[${node.title}]] & tautan diperbarui!")
+                                }
+                                .onFailure { e -> showToast(e.message ?: "Gagal menyimpan Markdown") }
+                            isLoadingVault = false
+                        }
+                    },
+                    onExportObsidianZip = { g ->
+                        showToast("Mengekspor paket ZIP Vault Obsidian...")
+                        scope.launch {
+                            SynapseWikiGraphParser.exportObsidianVaultZip(context, g)
+                                .onSuccess { (zipName, uri) ->
+                                    showToast("Tersimpan di Unduhan/NexusSynapse: $zipName")
+                                    runCatching {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/zip"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
-                                        .padding(horizontal = 11.dp, vertical = 6.dp)
-                                ) {
-                                    Text(sv.label, color = if (sel) accent else ink1, fontSize = 11.2.sp)
+                                        context.startActivity(Intent.createChooser(shareIntent, "Bagikan / Buka $zipName"))
+                                    }
                                 }
-                            }
+                                .onFailure { e -> showToast(e.message ?: "Gagal ekspor ZIP Obsidian") }
                         }
+                    },
+                    onSpeakWikiText = { id, mdText ->
+                        voiceEngine?.speakFullTurn(id, mdText, false)
+                    },
+                    onAskChatAboutTopic = { promptText ->
+                        showMemoryExplorer = false
+                        submitPrompt(promptText)
+                    },
+                    onOpenCanvas = { lang, code -> canvasPreview = lang to code },
+                    onCopyText = { txt, msg ->
+                        clipboard.setText(AnnotatedString(txt))
+                        showToast(msg)
                     }
+                )
+            }
 
-                    OutlinedButton(onClick = {
-                        runCatching {
-                            context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
-                        }.onFailure { showToast("Menu suara sistem tidak tersedia di perangkat ini") }
-                    }) {
-                        Text("Buka Paket Suara Offline Sistem Android", fontSize = 11.8.sp)
-                    }
-                }
+            // 8. FULL-SCREEN SETTINGS & REPAIRED SHERPA-ONNX LOCAL NEURAL TTS STUDIO ($0)
+            if (showSettings) {
+                val sysVoices = remember(showSettings) { voiceEngine?.listOfflineIndonesianVoices().orEmpty() }
+                var selectedSysVoice by remember { mutableStateOf(prefs.getString("tts_sys_voice_id", "").orEmpty()) }
+                val needsOnnxRepair = voiceEngine?.onnxNeedsRepair == true
+                val isTestingAudio = speakingTurnId == "tts_test" && voiceState == "SPEAKING"
 
-                // Section C: Autonomous Morning Focus & Unfit Trend Push Notifications
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(bgCard)
-                        .border(1.dp, borderCol, RoundedCornerShape(18.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                        .fillMaxSize()
+                        .background(bgApp)
+                        .systemBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(15.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SynapseVectorIcon(SynapseGlyph.BELL, amber, size = 14.dp)
-                        Text("NOTIFIKASI OTONOM FOKUS PAGI & TREN FISIOLOGI", color = amber, fontSize = 11.2.sp, fontWeight = FontWeight.Bold)
-                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Push Notification Fokus Kerja Otonom", color = ink1, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text("Rekomendasi jendela fokus 08:00 WIB & peringatan saat ada tren kurang fit/utang tidur", color = ink2, fontSize = 11.4.sp)
+                            Text("Nexus Synapse v1.3.0", color = ink1, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Gemini UI · PCM-16 Local ONNX TTS · Link Reader · 60fps Wiki Graph · Backend v1.8.0",
+                                color = ink2,
+                                fontSize = 13.sp
+                            )
                         }
-                        Switch(
-                            checked = proactivePushEnabled,
-                            onCheckedChange = {
-                                proactivePushEnabled = it
-                                if (it) onRequestNotifPermission()
-                                SynapseProactiveCoachWorker.scheduleAutonomousCoach(context, it)
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            modifier = Modifier.height(46.dp),
+                            onClick = {
+                                prefs.edit()
+                                    .putString("base_url", baseUrl.trim())
+                                    .putString("hmac_secret", secret.trim())
+                                    .putBoolean("tts_prefer_onnx", preferOnnxTts)
+                                    .putBoolean("tts_auto_read", autoReadChatTts)
+                                    .putFloat("tts_speech_rate", ttsRate)
+                                    .putFloat("tts_speech_pitch", ttsPitch)
+                                    .putString("tts_sys_voice_id", selectedSysVoice)
+                                    .putBoolean("proactive_push_enabled", proactivePushEnabled)
+                                    .apply()
+                                voiceEngine?.preferOnnxEngine = preferOnnxTts
+                                voiceEngine?.speechRate = ttsRate
+                                voiceEngine?.speechPitch = ttsPitch
+                                if (selectedSysVoice.isNotBlank()) voiceEngine?.selectSystemVoice(selectedSysVoice)
+                                SynapseProactiveCoachWorker.scheduleAutonomousCoach(context, proactivePushEnabled)
+                                showSettings = false
+                                showToast("Konfigurasi tersimpan")
                             }
-                        )
+                        ) {
+                            Text("Simpan", fontSize = 14.8.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
-                    OutlinedButton(onClick = {
-                        onRequestNotifPermission()
-                        prefs.edit().putString("base_url", baseUrl.trim()).putString("hmac_secret", secret.trim()).apply()
-                        SynapseProactiveCoachWorker.triggerImmediateCoachTest(context)
-                        showToast("Mengirim uji notifikasi fokus otonom...")
-                    }) {
-                        Text("Kirim Uji Push Notification Fokus Sekarang", fontSize = 12.sp)
+
+                    // Section A: Cloud & Wallet Telemetry
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(bgCard)
+                            .border(1.dp, borderCol, RoundedCornerShape(22.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("KONEKSI CLOUD & TELEMETRI KUOTA", color = accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = baseUrl,
+                            onValueChange = { baseUrl = it },
+                            label = { Text("Endpoint TriCore Nexus") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = secret,
+                            onValueChange = { secret = it },
+                            label = { Text("DEVICE_HMAC_SECRET atau BIOLAB_SYNC_TOKEN") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(vaultSummaryText, fontSize = 13.8.sp, color = emerald, fontWeight = FontWeight.Medium)
+                        OutlinedButton(
+                            modifier = Modifier.height(46.dp),
+                            onClick = {
+                                scope.launch {
+                                    vaultSummaryText = cloud.fetchVaultSummary(baseUrl, secret)
+                                    cloud.fetchProactiveCoach(baseUrl, secret, refresh = false).onSuccess { coachPulse = it }
+                                }
+                            }
+                        ) {
+                            Text("Uji Koneksi & Muat Status Memori", fontSize = 13.8.sp)
+                        }
+                    }
+
+                    // Section B: Repaired Dual-Engine Local Neural TTS Studio ($0 / PCM-16 Media Stream)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(bgCard)
+                            .border(1.dp, borderCol, RoundedCornerShape(22.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("STUDIO TTS NEURAL LOKAL (\$0 / 0 TOKEN API)", color = emerald, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Mesin Aktif: ${voiceEngine?.activeEngineBadge() ?: "Neural Lokal"}",
+                            color = ink1,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = onnxLiveDiagnostics,
+                            color = if (onnxVerifiedReady) emerald else if (needsOnnxRepair) amber else ink2,
+                            fontSize = 13.4.sp,
+                            lineHeight = 19.sp
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Prioritaskan Mesin Neural .ONNX Mandiri", color = ink1, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Sherpa-ONNX Piper VITS PCM-16 Media Stream + auto-fallback neural sistem", color = ink2, fontSize = 13.sp)
+                            }
+                            Switch(
+                                checked = preferOnnxTts,
+                                onCheckedChange = {
+                                    preferOnnxTts = it
+                                    voiceEngine?.preferOnnxEngine = it
+                                }
+                            )
+                        }
+
+                        // ONNX Model Pack Installer & 1-Tap Self-Repair Card
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(bgSubtle)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    onnxInstalled && onnxVerifiedReady -> "Paket Suara Neural .ONNX Bahasa Indonesia: TERVERIFIKASI AKTIF (PCM-16 22.05 kHz)"
+                                    onnxInstalled && needsOnnxRepair -> "Paket .ONNX Lama Perlu Diperbaiki (Tautan Fonem 0-Byte Terdeteksi)"
+                                    onnxInstalled -> "Paket .ONNX Terpasang — Memuat & Memverifikasi Fonem..."
+                                    else -> "Paket Suara Neural .ONNX Bahasa Indonesia (Piper VITS id_ID · ~64 MB)"
+                                },
+                                color = if (onnxInstalled && onnxVerifiedReady) emerald else if (needsOnnxRepair) amber else ink1,
+                                fontSize = 14.2.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (onnxDownloadStatus.isNotBlank()) {
+                                Text(onnxDownloadStatus, color = ink2, fontSize = 13.2.sp)
+                            }
+                            if (isDownloadingOnnx) {
+                                LinearProgressIndicator(
+                                    progress = { (onnxDownloadPct / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (!onnxInstalled || needsOnnxRepair) {
+                                    Button(
+                                        enabled = !isDownloadingOnnx,
+                                        modifier = Modifier.weight(1f).height(46.dp),
+                                        onClick = {
+                                            isDownloadingOnnx = true
+                                            onnxDownloadPct = 1
+                                            voiceEngine?.downloadIndonesianOnnxModel(
+                                                onProgress = { pct, st ->
+                                                    onnxDownloadPct = pct
+                                                    onnxDownloadStatus = st
+                                                },
+                                                onDone = { ok, msg ->
+                                                    isDownloadingOnnx = false
+                                                    onnxInstalled = ok || (voiceEngine?.isOnnxModelInstalled() == true)
+                                                    onnxDownloadStatus = msg
+                                                    showToast(msg)
+                                                }
+                                            )
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (needsOnnxRepair) "Perbaiki Paket .ONNX" else "Unduh .ONNX Offline",
+                                            fontSize = 13.8.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        modifier = Modifier.weight(1f).height(46.dp),
+                                        onClick = {
+                                            voiceEngine?.deleteIndonesianOnnxModel()
+                                            onnxInstalled = false
+                                            onnxDownloadStatus = "Model .onnx dihapus; aktif memakai suara neural offline sistem."
+                                        }
+                                    ) {
+                                        Text("Hapus .ONNX", fontSize = 13.5.sp)
+                                    }
+                                }
+
+                                Button(
+                                    modifier = Modifier.weight(1f).height(46.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isTestingAudio) Color(0xFFE11D48) else emerald
+                                    ),
+                                    onClick = {
+                                        if (isTestingAudio) {
+                                            voiceEngine?.stopAll()
+                                        } else {
+                                            voiceEngine?.speechRate = ttsRate
+                                            voiceEngine?.speechPitch = ttsPitch
+                                            voiceEngine?.speakFullTurn(
+                                                "tts_test",
+                                                "Halo Gayuh, suara neural lokal Nexus Synapse sekarang berjalan jernih melalui jalur media PCM enam belas bit tanpa memakan token cloud.",
+                                                false
+                                            )
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        text = if (isTestingAudio) "Hentikan Uji" else "Uji Suara Lokal",
+                                        fontSize = 13.8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+
+                        Text("Kecepatan Bicara: ${"%.2f".format(Locale.US, ttsRate)}x", color = ink1, fontSize = 14.2.sp, fontWeight = FontWeight.Medium)
+                        Slider(
+                            value = ttsRate,
+                            onValueChange = { ttsRate = it; voiceEngine?.speechRate = it },
+                            valueRange = 0.85f..1.35f
+                        )
+
+                        Text("Nada Suara (Pitch Sistem): ${"%.2f".format(Locale.US, ttsPitch)}x", color = ink1, fontSize = 14.2.sp, fontWeight = FontWeight.Medium)
+                        Slider(
+                            value = ttsPitch,
+                            onValueChange = { ttsPitch = it; voiceEngine?.speechPitch = it },
+                            valueRange = 0.85f..1.15f
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Bacakan Jawaban Teks Otomatis", color = ink1, fontSize = 15.sp)
+                            Switch(checked = autoReadChatTts, onCheckedChange = { autoReadChatTts = it })
+                        }
+
+                        if (sysVoices.isNotEmpty()) {
+                            Text("Karakter Suara Neural Sistem (${sysVoices.size} tersedia):", color = ink2, fontSize = 13.4.sp)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(sysVoices.take(8)) { sv ->
+                                    val sel = sv.id == selectedSysVoice
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (sel) accent.copy(alpha = 0.18f) else bgSubtle)
+                                            .border(1.dp, if (sel) accent else borderCol, CircleShape)
+                                            .clickable {
+                                                selectedSysVoice = sv.id
+                                                voiceEngine?.selectSystemVoice(sv.id)
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(sv.label, color = if (sel) accent else ink1, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            modifier = Modifier.height(46.dp),
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
+                                }.onFailure { showToast("Menu suara sistem tidak tersedia di perangkat ini") }
+                            }
+                        ) {
+                            Text("Buka Paket Suara Offline Sistem Android", fontSize = 13.5.sp)
+                        }
+                    }
+
+                    // Section C: Autonomous Morning Focus & Unfit Trend Push Notifications
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(bgCard)
+                            .border(1.dp, borderCol, RoundedCornerShape(22.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SynapseVectorIcon(SynapseGlyph.BELL, amber, size = 16.dp)
+                            Text("NOTIFIKASI OTONOM FOKUS PAGI & TREN FISIOLOGI", color = amber, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Push Notification Fokus Kerja Otonom", color = ink1, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Rekomendasi jendela fokus 08:00 WIB & peringatan saat ada tren kurang fit", color = ink2, fontSize = 13.sp)
+                            }
+                            Switch(
+                                checked = proactivePushEnabled,
+                                onCheckedChange = {
+                                    proactivePushEnabled = it
+                                    if (it) onRequestNotifPermission()
+                                    SynapseProactiveCoachWorker.scheduleAutonomousCoach(context, it)
+                                }
+                            )
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.height(46.dp),
+                            onClick = {
+                                onRequestNotifPermission()
+                                prefs.edit().putString("base_url", baseUrl.trim()).putString("hmac_secret", secret.trim()).apply()
+                                SynapseProactiveCoachWorker.triggerImmediateCoachTest(context)
+                                showToast("Mengirim uji notifikasi fokus otonom...")
+                            }
+                        ) {
+                            Text("Kirim Uji Push Notification Fokus Sekarang", fontSize = 13.8.sp)
+                        }
                     }
                 }
             }
@@ -2140,12 +2670,13 @@ fun NexusSynapseLiquidPearlApp(
 private fun GlassIconCircleButton(
     bgColor: Color,
     borderColor: Color,
+    diameter: androidx.compose.ui.unit.Dp = 44.dp,
     onClick: () -> Unit,
     content: @Composable () -> Unit
 ) {
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(diameter)
             .clip(CircleShape)
             .background(bgColor)
             .border(1.dp, borderColor, CircleShape)
@@ -2167,18 +2698,19 @@ private fun VectorActionChip(
 ) {
     Row(
         modifier = Modifier
+            .height(40.dp)
             .clip(CircleShape)
             .background(bgColor)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.5.dp),
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        SynapseVectorIcon(glyph, textColor, size = 12.dp, filled = bold)
+        SynapseVectorIcon(glyph, textColor, size = 16.dp, filled = bold)
         Text(
             text = label,
             color = textColor,
-            fontSize = 11.5.sp,
+            fontSize = 13.6.sp,
             fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1
         )
@@ -2187,7 +2719,10 @@ private fun VectorActionChip(
 
 @Composable
 private fun ThreeLayerVaultExplorerSheet(
+    initialTab: Int,
     snapshot: VaultSnapshot?,
+    wikiGraph: WikiGraphPayloadUi?,
+    isDaylightTheme: Boolean,
     isLoading: Boolean,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
@@ -2208,9 +2743,16 @@ private fun ThreeLayerVaultExplorerSheet(
     onEditHabit: (VaultHabitItem, String) -> Unit,
     onDeleteHabit: (VaultHabitItem) -> Unit,
     onArchiveVector: (VaultVectorItem) -> Unit,
-    onDownloadR2Artifact: (SynapseR2Artifact) -> Unit
+    onDownloadR2Artifact: (SynapseR2Artifact) -> Unit,
+    onCompileNewWikiTopic: (String, String) -> Unit,
+    onSaveEditedWikiMarkdown: (WikiGraphNodeUi, String) -> Unit,
+    onExportObsidianZip: (WikiGraphPayloadUi) -> Unit,
+    onSpeakWikiText: (String, String) -> Unit,
+    onAskChatAboutTopic: (String) -> Unit,
+    onOpenCanvas: (String, String) -> Unit,
+    onCopyText: (String, String) -> Unit
 ) {
-    var activeTab by rememberSaveable { mutableIntStateOf(0) }
+    var activeTab by rememberSaveable { mutableIntStateOf(initialTab) }
     var editingHabit by remember { mutableStateOf<VaultHabitItem?>(null) }
     var editDraft by remember { mutableStateOf("") }
 
@@ -2229,7 +2771,7 @@ private fun ThreeLayerVaultExplorerSheet(
             .fillMaxSize()
             .background(bgApp)
             .systemBarsPadding()
-            .padding(14.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
@@ -2237,31 +2779,33 @@ private fun ThreeLayerVaultExplorerSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text("Brankas Memori Hibrida 3-Lapis", color = ink1, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text("Sinkron otomatis lintas Multi-Agent, percakapan & Gayuh Health", color = ink2, fontSize = 11.5.sp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Peta Konstelasi Ilmu & Brankas Memori", color = ink1, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Text("60fps Knowledge Graph · Wiki Markdown · Ekspor ZIP Obsidian", color = ink2, fontSize = 12.8.sp)
             }
-            Button(onClick = onClose) { Text("Tutup") }
+            Button(onClick = onClose, modifier = Modifier.height(44.dp)) {
+                Text("Tutup", fontSize = 14.5.sp)
+            }
         }
 
-        if (snapshot != null) {
+        if (snapshot != null && activeTab != 0) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(bgCard)
-                    .border(1.dp, borderCol, RoundedCornerShape(14.dp))
-                    .padding(11.dp)
+                    .border(1.dp, borderCol, RoundedCornerShape(16.dp))
+                    .padding(13.dp)
             ) {
-                Text(snapshot.summaryLine, color = emerald, fontSize = 11.8.sp, fontWeight = FontWeight.SemiBold)
+                Text(snapshot.summaryLine, color = emerald, fontSize = 13.2.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 
-        // 3-Tab Switcher
         val tabs = listOf(
+            "Peta Ilmu (${wikiGraph?.totalNodes ?: "•"})",
             "Profil (${filteredHabits.size})",
-            "Diskusi & Belajar (${filteredEpisodic.size})",
-            "Kesehatan (${snapshot?.biolabVectorizedDays ?: filteredBiolab.size}H)"
+            "Belajar (${filteredEpisodic.size})",
+            "Fisik (${snapshot?.biolabVectorizedDays ?: filteredBiolab.size}H)"
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2272,17 +2816,18 @@ private fun ThreeLayerVaultExplorerSheet(
                 Box(
                     modifier = Modifier
                         .weight(1f)
+                        .height(40.dp)
                         .clip(CircleShape)
                         .background(if (sel) accent.copy(alpha = 0.18f) else bgCard)
                         .border(1.dp, if (sel) accent else borderCol, CircleShape)
                         .clickable { activeTab = idx }
-                        .padding(vertical = 8.dp, horizontal = 6.dp),
+                        .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = tLabel,
                         color = if (sel) accent else ink2,
-                        fontSize = 11.2.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -2291,27 +2836,59 @@ private fun ThreeLayerVaultExplorerSheet(
             }
         }
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { onAddMemory("GLOBAL", "") }, modifier = Modifier.weight(1f)) {
-                Text("+ Tambah Fakta", fontSize = 12.sp)
-            }
-            OutlinedButton(onClick = onConsolidate, enabled = !isLoading, modifier = Modifier.weight(1f)) {
-                Text("Konsolidasi", fontSize = 12.sp)
-            }
-            OutlinedButton(onClick = onRefresh, enabled = !isLoading) {
-                Text("Muat Ulang", fontSize = 12.sp)
+        if (activeTab != 0) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onAddMemory("GLOBAL", "") }, modifier = Modifier.weight(1f).height(44.dp)) {
+                    Text("+ Fakta", fontSize = 13.5.sp)
+                }
+                OutlinedButton(onClick = onConsolidate, enabled = !isLoading, modifier = Modifier.weight(1f).height(44.dp)) {
+                    Text("Konsolidasi", fontSize = 13.5.sp)
+                }
+                OutlinedButton(onClick = onRefresh, enabled = !isLoading, modifier = Modifier.height(44.dp)) {
+                    Text("Segarkan", fontSize = 13.5.sp)
+                }
             }
         }
 
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchChange,
-            placeholder = { Text("Cari jadwal, topik belajar, dokumen R2, atau tanggal kesehatan...", fontSize = 12.8.sp) },
+            placeholder = {
+                Text(
+                    if (activeTab == 0) "Filter simpul ilmu, #tag, atau konsep di Peta Konstelasi..."
+                    else "Cari jadwal, topik belajar, dokumen R2, atau tanggal kesehatan...",
+                    fontSize = 14.sp
+                )
+            },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
 
-        if (isLoading && snapshot == null) {
+        if (activeTab == 0) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                KnowledgeConstellation60FpsTab(
+                    graph = wikiGraph,
+                    isLoading = isLoading,
+                    searchQuery = searchQuery,
+                    isDaylightTheme = isDaylightTheme,
+                    bgCard = bgCard,
+                    bgSubtle = bgSubtle,
+                    ink1 = ink1,
+                    ink2 = ink2,
+                    accent = accent,
+                    emerald = emerald,
+                    borderCol = borderCol,
+                    onRefreshGraph = onRefresh,
+                    onCompileNewTopic = onCompileNewWikiTopic,
+                    onSaveEditedMarkdown = onSaveEditedWikiMarkdown,
+                    onExportObsidianZip = onExportObsidianZip,
+                    onSpeakWikiText = onSpeakWikiText,
+                    onAskChatAboutTopic = onAskChatAboutTopic,
+                    onOpenCanvas = onOpenCanvas,
+                    onCopyText = onCopyText
+                )
+            }
+        } else if (isLoading && snapshot == null) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = accent)
             }
@@ -2321,19 +2898,19 @@ private fun ThreeLayerVaultExplorerSheet(
                     .weight(1f)
                     .fillMaxWidth()
                     .clipToBounds(),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 when (activeTab) {
-                    0 -> {
+                    1 -> {
                         items(filteredHabits, key = { "hab_${it.id}" }) { h ->
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(18.dp))
                                     .background(bgCard)
-                                    .border(1.dp, borderCol, RoundedCornerShape(16.dp))
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    .border(1.dp, borderCol, RoundedCornerShape(18.dp))
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -2345,27 +2922,27 @@ private fun ThreeLayerVaultExplorerSheet(
                                             modifier = Modifier
                                                 .clip(CircleShape)
                                                 .background(accent.copy(alpha = 0.14f))
-                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                                .padding(horizontal = 9.dp, vertical = 3.dp)
                                         ) {
-                                            Text(h.domainScope, color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                            Text(h.domainScope, color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                         }
-                                        Text("v${h.version}", color = emerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text("v${h.version}", color = emerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         if (h.pinned) {
-                                            Text("PINNED", color = amber, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                            Text("PINNED", color = amber, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                         Text(
                                             text = if (h.pinned) "Lepas Pin" else "Pin",
                                             color = accent,
-                                            fontSize = 11.5.sp,
+                                            fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier.clickable { onTogglePin(h) }
                                         )
                                         Text(
                                             text = "Edit",
                                             color = ink2,
-                                            fontSize = 11.5.sp,
+                                            fontSize = 13.sp,
                                             modifier = Modifier.clickable {
                                                 editingHabit = h
                                                 editDraft = h.cleanFact
@@ -2374,17 +2951,17 @@ private fun ThreeLayerVaultExplorerSheet(
                                         Text(
                                             text = "Hapus",
                                             color = Color(0xFFE11D48),
-                                            fontSize = 11.5.sp,
+                                            fontSize = 13.sp,
                                             modifier = Modifier.clickable { onDeleteHabit(h) }
                                         )
                                     }
                                 }
-                                Text(h.cleanFact, color = ink1, fontSize = 13.8.sp, lineHeight = 20.sp)
+                                Text(h.cleanFact, color = ink1, fontSize = 15.2.sp, lineHeight = 22.5.sp)
                             }
                         }
                     }
 
-                    1 -> {
+                    2 -> {
                         items(filteredEpisodic, key = { "ep_${it.id}" }) { v ->
                             VaultVectorCardItem(
                                 v = v,
@@ -2463,11 +3040,11 @@ private fun VaultVectorCardItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(bgCard)
-            .border(1.dp, borderCol, RoundedCornerShape(16.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .border(1.dp, borderCol, RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2477,7 +3054,7 @@ private fun VaultVectorCardItem(
             Text(
                 text = v.title,
                 color = ink1,
-                fontSize = 12.8.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -2487,27 +3064,27 @@ private fun VaultVectorCardItem(
                 Text(
                     text = "Arsipkan",
                     color = Color(0xFFE11D48),
-                    fontSize = 11.4.sp,
-                    modifier = Modifier.padding(start = 8.dp).clickable(onClick = onArchive)
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(start = 10.dp).clickable(onClick = onArchive)
                 )
             }
         }
-        Text(v.summary, color = ink2, fontSize = 12.6.sp, lineHeight = 18.5.sp)
+        Text(v.summary, color = ink2, fontSize = 14.4.sp, lineHeight = 21.5.sp)
         if (v.artifacts.isNotEmpty()) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(v.artifacts) { art ->
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(accent.copy(alpha = 0.14f))
-                            .border(1.dp, accent.copy(alpha = 0.40f), CircleShape)
+                            .background(accent.copy(alpha = 0.15f))
+                            .border(1.dp, accent.copy(alpha = 0.42f), CircleShape)
                             .clickable { onDownloadR2(art) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        SynapseVectorIcon(SynapseGlyph.DOWNLOAD, accent, size = 12.dp)
-                        Text("Unduh PDF R2: ${art.fileName}", color = accent, fontSize = 11.2.sp, fontWeight = FontWeight.Bold)
+                        SynapseVectorIcon(SynapseGlyph.DOWNLOAD, accent, size = 14.dp)
+                        Text("Unduh ${art.fileName}", color = accent, fontSize = 12.8.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

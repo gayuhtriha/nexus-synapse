@@ -57,6 +57,8 @@ data class SynapseAskResult(
     val memoryBadge: String = "",
     val visualBlocksJson: String = "",
     val artifactsJson: String = "",
+    val androidActionsJson: String = "",
+    val linksReadJson: String = "",
     val streamedSentencesCount: Int = 0
 )
 
@@ -183,7 +185,9 @@ object SynapseThreadStore {
                                     meta = mo.optString("m"),
                                     memoryBadge = mo.optString("mb"),
                                     visualBlocksJson = mo.optString("vb"),
-                                    artifactsJson = mo.optString("ar")
+                                    artifactsJson = mo.optString("ar"),
+                                    androidActionsJson = mo.optString("aa"),
+                                    detectedLinksJson = mo.optString("dl")
                                 )
                             )
                         }
@@ -245,6 +249,8 @@ object SynapseThreadStore {
                         if (m.memoryBadge.isNotBlank()) put("mb", m.memoryBadge)
                         if (m.visualBlocksJson.isNotBlank()) put("vb", m.visualBlocksJson)
                         if (m.artifactsJson.isNotBlank()) put("ar", m.artifactsJson)
+                        if (m.androidActionsJson.isNotBlank()) put("aa", m.androidActionsJson)
+                        if (m.detectedLinksJson.isNotBlank()) put("dl", m.detectedLinksJson)
                     })
                 }
                 writeSecureText(context, File(dir, fName), tArr.toString())
@@ -313,7 +319,7 @@ object SynapsePdfExporter {
 
                 page.canvas.drawText(title.take(64).ifBlank { "Laporan Nexus Synapse" }, margin, y, titlePaint)
                 y += 18f
-                page.canvas.drawText("Nexus Synapse v1.2 · ${meta.ifBlank { "3-Cortex Global Vector Memory" }}", margin, y, metaPaint)
+                page.canvas.drawText("Nexus Synapse v1.3 · ${meta.ifBlank { "3-Cortex Global Vector Memory" }}", margin, y, metaPaint)
                 y += 24f
 
                 val cleanLines = rawMarkdown.lines().map { SynapseMarkdownAst.stripMarkdownPlain(it) }
@@ -661,6 +667,7 @@ class SynapseCloudClient(private val context: Context) {
         r2Key: String?,
         modality: String,
         sttAlternatives: List<String> = emptyList(),
+        clientLinkPreviews: JSONArray? = null,
         onStreamDelta: (String) -> Unit,
         onStreamSentence: ((String, Int) -> Unit)? = null
     ): SynapseAskResult = withContext(Dispatchers.IO) {
@@ -725,12 +732,12 @@ class SynapseCloudClient(private val context: Context) {
 
         if (!incognito && r2Key.isNullOrBlank()) {
             val wsAttempt = runCatching {
-                streamViaWebSocket(cleanBase, secret, finalPrompt, safeModel, modality, targetSurface, histArr, sttAlternatives, allowCode, onStreamDelta, onStreamSentence)
+                streamViaWebSocket(cleanBase, secret, finalPrompt, safeModel, modality, targetSurface, histArr, sttAlternatives, clientLinkPreviews, allowCode, onStreamDelta, onStreamSentence)
             }.getOrNull()
             if (wsAttempt != null && wsAttempt.answer.isNotBlank()) return@withContext wsAttempt
 
             val ndjsonAttempt = runCatching {
-                streamViaHttpNdjson(cleanBase, secret, finalPrompt, safeModel, modality, targetSurface, histArr, sttAlternatives, allowCode, onStreamDelta, onStreamSentence)
+                streamViaHttpNdjson(cleanBase, secret, finalPrompt, safeModel, modality, targetSurface, histArr, sttAlternatives, clientLinkPreviews, allowCode, onStreamDelta, onStreamSentence)
             }.getOrNull()
             if (ndjsonAttempt != null && ndjsonAttempt.answer.isNotBlank()) return@withContext ndjsonAttempt
         }
@@ -749,6 +756,9 @@ class SynapseCloudClient(private val context: Context) {
                 sttAlternatives.take(5).forEach { altArr.put(it) }
                 put("stt_alternatives", altArr)
             }
+            if (clientLinkPreviews != null && clientLinkPreviews.length() > 0) {
+                put("client_link_previews", clientLinkPreviews)
+            }
             if (!r2Key.isNullOrBlank()) put("r2_key", r2Key)
         }.toString()
 
@@ -762,7 +772,9 @@ class SynapseCloudClient(private val context: Context) {
                 val lat = obj.optLong("latency_ms", 0L).let { if (it > 0) " · ${it} ms" else "" }
                 val memBadge = if (incognito) "" else formatMemoryBadge(obj.optBoolean("memory_saved", false), obj.optJSONArray("memory_ops"))
                 val vb = obj.optJSONArray("visual_blocks")?.toString().orEmpty()
-                return@withContext SynapseAskResult(ans, lead + cache + lat, memBadge, vb)
+                val aa = obj.optJSONArray("android_actions")?.toString().orEmpty()
+                val lr = obj.optJSONArray("links_read")?.toString().orEmpty()
+                return@withContext SynapseAskResult(ans, lead + cache + lat, memBadge, vb, "", aa, lr)
             }
 
             if (resp.code == 401 || resp.code == 404) {
@@ -808,6 +820,7 @@ class SynapseCloudClient(private val context: Context) {
         surface: String,
         histArr: JSONArray,
         sttAlternatives: List<String>,
+        clientLinkPreviews: JSONArray?,
         allowCode: Boolean,
         onStreamDelta: (String) -> Unit,
         onStreamSentence: ((String, Int) -> Unit)?
@@ -823,6 +836,9 @@ class SynapseCloudClient(private val context: Context) {
                 val altArr = JSONArray()
                 sttAlternatives.take(5).forEach { altArr.put(it) }
                 put("stt_alternatives", altArr)
+            }
+            if (clientLinkPreviews != null && clientLinkPreviews.length() > 0) {
+                put("client_link_previews", clientLinkPreviews)
             }
             put("unhinged", true)
         }.toString()
@@ -873,11 +889,15 @@ class SynapseCloudClient(private val context: Context) {
             val lat = finalObj.optLong("latency_ms", 0L).let { if (it > 0) " · ${it} ms" else "" }
             val memBadge = if (surface == "incognito_zero_pii") "" else formatMemoryBadge(finalObj.optBoolean("memory_saved", false), finalObj.optJSONArray("memory_ops"))
             val vb = finalObj.optJSONArray("visual_blocks")?.toString().orEmpty()
+            val aa = finalObj.optJSONArray("android_actions")?.toString().orEmpty()
+            val lr = finalObj.optJSONArray("links_read")?.toString().orEmpty()
             return SynapseAskResult(
                 answer = ans,
                 meta = lead + cache + lat,
                 memoryBadge = memBadge,
                 visualBlocksJson = vb,
+                androidActionsJson = aa,
+                linksReadJson = lr,
                 streamedSentencesCount = streamedSentences
             )
         }
@@ -892,6 +912,7 @@ class SynapseCloudClient(private val context: Context) {
         surface: String,
         histArr: JSONArray,
         sttAlternatives: List<String>,
+        clientLinkPreviews: JSONArray?,
         allowCode: Boolean,
         onStreamDelta: (String) -> Unit,
         onStreamSentence: ((String, Int) -> Unit)?
@@ -921,6 +942,9 @@ class SynapseCloudClient(private val context: Context) {
                         val altArr = JSONArray()
                         sttAlternatives.take(5).forEach { altArr.put(it) }
                         put("stt_alternatives", altArr)
+                    }
+                    if (clientLinkPreviews != null && clientLinkPreviews.length() > 0) {
+                        put("client_link_previews", clientLinkPreviews)
                     }
                     put("unhinged", true)
                 }.toString())
@@ -954,6 +978,8 @@ class SynapseCloudClient(private val context: Context) {
                         val lat = f.optLong("latency_ms", 0L).let { if (it > 0) " · ${it} ms" else "" }
                         val memBadge = if (surface == "incognito_zero_pii") "" else formatMemoryBadge(f.optBoolean("memory_saved", false), f.optJSONArray("memory_ops"))
                         val vb = f.optJSONArray("visual_blocks")?.toString().orEmpty()
+                        val aa = f.optJSONArray("android_actions")?.toString().orEmpty()
+                        val lr = f.optJSONArray("links_read")?.toString().orEmpty()
                         webSocket.close(1000, "done")
                         if (activeWs === webSocket) activeWs = null
                         if (cont.isActive) {
@@ -963,6 +989,8 @@ class SynapseCloudClient(private val context: Context) {
                                     meta = lead + cache + lat,
                                     memoryBadge = memBadge,
                                     visualBlocksJson = vb,
+                                    androidActionsJson = aa,
+                                    linksReadJson = lr,
                                     streamedSentencesCount = streamedSentences
                                 )
                             )
@@ -1163,6 +1191,57 @@ class SynapseCloudClient(private val context: Context) {
             executeAuthedCallAsync("${baseUrl.trim().trimEnd('/')}/v1/vault-admin", secret, "POST", body).use { it.isSuccessful }
         }.getOrDefault(false)
     }
+
+    suspend fun fetchWikiGraph(baseUrl: String, secret: String): Result<WikiGraphPayloadUi> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(secret.isNotBlank()) { "Masukkan kunci akses Cloud terlebih dahulu." }
+            executeAuthedCallAsync("${baseUrl.trim().trimEnd('/')}/v1/wiki-graph", secret, "GET", null).use { r ->
+                if (!r.isSuccessful) error("HTTP ${r.code}: gagal memuat Peta Konstelasi Ilmu.")
+                val o = JSONObject(r.body?.string().orEmpty())
+                SynapseWikiGraphParser.parseGraphJson(o)
+            }
+        }
+    }
+
+    suspend fun compileWikiTopic(baseUrl: String, secret: String, topic: String, notes: String): Result<WikiGraphPayloadUi> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JSONObject().apply {
+                    put("action", "COMPILE_TOPIC")
+                    put("topic", topic.trim())
+                    if (notes.isNotBlank()) put("notes", notes.trim())
+                }.toString()
+                executeAuthedCallAsync("${baseUrl.trim().trimEnd('/')}/v1/wiki-graph", secret, "POST", body).use { r ->
+                    val o = JSONObject(r.body?.string().orEmpty())
+                    if (!r.isSuccessful || !o.optBoolean("ok", false)) {
+                        error(o.optString("error").ifBlank { "Gagal mengompilasi halaman Wiki (HTTP ${r.code})" })
+                    }
+                    val gObj = o.optJSONObject("graph") ?: error("Grafik konstelasi kosong.")
+                    SynapseWikiGraphParser.parseGraphJson(gObj)
+                }
+            }
+        }
+
+    suspend fun saveWikiMarkdown(baseUrl: String, secret: String, node: WikiGraphNodeUi, newMarkdown: String): Result<WikiGraphPayloadUi> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JSONObject().apply {
+                    put("action", "SAVE_MARKDOWN")
+                    if (!node.vaultId.isNullOrBlank()) put("vault_id", node.vaultId)
+                    put("title", node.title)
+                    put("cluster", node.cluster)
+                    put("markdown", newMarkdown)
+                }.toString()
+                executeAuthedCallAsync("${baseUrl.trim().trimEnd('/')}/v1/wiki-graph", secret, "POST", body).use { r ->
+                    val o = JSONObject(r.body?.string().orEmpty())
+                    if (!r.isSuccessful || !o.optBoolean("ok", false)) {
+                        error(o.optString("error").ifBlank { "Gagal menyimpan Markdown Wiki (HTTP ${r.code})" })
+                    }
+                    val gObj = o.optJSONObject("graph") ?: error("Grafik konstelasi kosong.")
+                    SynapseWikiGraphParser.parseGraphJson(gObj)
+                }
+            }
+        }
 
     suspend fun consolidateVault(baseUrl: String, secret: String): String = withContext(Dispatchers.IO) {
         val body = JSONObject().apply { put("action", "CONSOLIDATE_MEMORY_VAULT") }.toString()
