@@ -660,6 +660,7 @@ class SynapseCloudClient(private val context: Context) {
         requestPdfR2: Boolean,
         r2Key: String?,
         modality: String,
+        sttAlternatives: List<String> = emptyList(),
         onStreamDelta: (String) -> Unit,
         onStreamSentence: ((String, Int) -> Unit)? = null
     ): SynapseAskResult = withContext(Dispatchers.IO) {
@@ -724,9 +725,14 @@ class SynapseCloudClient(private val context: Context) {
 
         if (!incognito && r2Key.isNullOrBlank()) {
             val wsAttempt = runCatching {
-                streamViaWebSocket(cleanBase, secret, finalPrompt, safeModel, modality, targetSurface, histArr, allowCode, onStreamDelta, onStreamSentence)
+                streamViaWebSocket(cleanBase, secret, finalPrompt, safeModel, modality, targetSurface, histArr, sttAlternatives, allowCode, onStreamDelta, onStreamSentence)
             }.getOrNull()
             if (wsAttempt != null && wsAttempt.answer.isNotBlank()) return@withContext wsAttempt
+
+            val ndjsonAttempt = runCatching {
+                streamViaHttpNdjson(cleanBase, secret, finalPrompt, safeModel, modality, targetSurface, histArr, sttAlternatives, allowCode, onStreamDelta, onStreamSentence)
+            }.getOrNull()
+            if (ndjsonAttempt != null && ndjsonAttempt.answer.isNotBlank()) return@withContext ndjsonAttempt
         }
 
         val body = JSONObject().apply {
@@ -738,6 +744,11 @@ class SynapseCloudClient(private val context: Context) {
             put("unhinged", true)
             put("source", modality)
             put("surface", targetSurface)
+            if (sttAlternatives.isNotEmpty()) {
+                val altArr = JSONArray()
+                sttAlternatives.take(5).forEach { altArr.put(it) }
+                put("stt_alternatives", altArr)
+            }
             if (!r2Key.isNullOrBlank()) put("r2_key", r2Key)
         }.toString()
 
@@ -788,6 +799,90 @@ class SynapseCloudClient(private val context: Context) {
         }
     }
 
+    private suspend fun streamViaHttpNdjson(
+        cleanBase: String,
+        secret: String,
+        prompt: String,
+        model: String,
+        modality: String,
+        surface: String,
+        histArr: JSONArray,
+        sttAlternatives: List<String>,
+        allowCode: Boolean,
+        onStreamDelta: (String) -> Unit,
+        onStreamSentence: ((String, Int) -> Unit)?
+    ): SynapseAskResult? {
+        val streamBody = JSONObject().apply {
+            put("prompt", prompt)
+            put("question", prompt)
+            put("preferred_model", model)
+            put("source", modality)
+            put("surface", surface)
+            put("history", histArr)
+            if (sttAlternatives.isNotEmpty()) {
+                val altArr = JSONArray()
+                sttAlternatives.take(5).forEach { altArr.put(it) }
+                put("stt_alternatives", altArr)
+            }
+            put("unhinged", true)
+        }.toString()
+
+        executeAuthedCallAsync("$cleanBase/v1/chat-stream", secret, "POST", streamBody).use { resp ->
+            if (!resp.isSuccessful) return null
+            val src = resp.body?.source() ?: return null
+            val rawBuf = StringBuilder()
+            var nonShrinkingDisplay = ""
+            var streamedSentences = 0
+            var doneObj: JSONObject? = null
+
+            while (!src.exhausted()) {
+                val rawLine = src.readUtf8Line()?.trim() ?: break
+                val jsonLine = if (rawLine.startsWith("data:")) rawLine.removePrefix("data:").trim() else rawLine
+                if (!jsonLine.startsWith("{")) continue
+                val f = runCatching { JSONObject(jsonLine) }.getOrNull() ?: continue
+                when (f.optString("type")) {
+                    "TOKEN_DELTA" -> {
+                        rawBuf.append(f.optString("delta"))
+                        val clean = SynapseAiCleaner.cleanOutput(rawBuf.toString(), allowCode, true)
+                        if (clean.length >= nonShrinkingDisplay.length) {
+                            nonShrinkingDisplay = clean
+                            onStreamDelta(nonShrinkingDisplay)
+                        }
+                    }
+                    "TTS_SENTENCE" -> {
+                        val s = f.optString("sentence").ifBlank { f.optString("text") }.trim()
+                        val idx = f.optInt("index", streamedSentences)
+                        if (s.isNotBlank() && onStreamSentence != null) {
+                            streamedSentences++
+                            onStreamSentence(s, idx)
+                        }
+                    }
+                    "DONE", "TURN_DONE" -> {
+                        doneObj = f
+                        break
+                    }
+                    "ERROR" -> return null
+                }
+            }
+
+            val finalObj = doneObj ?: return null
+            val ans = SynapseAiCleaner.cleanOutput(finalObj.optString("answer").ifBlank { rawBuf.toString() }, allowCode, false)
+            if (ans.isBlank()) return null
+            val lead = friendlyModel(finalObj.optString("lead_model", model))
+            val cache = if (finalObj.optInt("cached_tokens", 0) > 0) " · Cache Hit" else ""
+            val lat = finalObj.optLong("latency_ms", 0L).let { if (it > 0) " · ${it} ms" else "" }
+            val memBadge = if (surface == "incognito_zero_pii") "" else formatMemoryBadge(finalObj.optBoolean("memory_saved", false), finalObj.optJSONArray("memory_ops"))
+            val vb = finalObj.optJSONArray("visual_blocks")?.toString().orEmpty()
+            return SynapseAskResult(
+                answer = ans,
+                meta = lead + cache + lat,
+                memoryBadge = memBadge,
+                visualBlocksJson = vb,
+                streamedSentencesCount = streamedSentences
+            )
+        }
+    }
+
     private suspend fun streamViaWebSocket(
         cleanBase: String,
         secret: String,
@@ -796,6 +891,7 @@ class SynapseCloudClient(private val context: Context) {
         modality: String,
         surface: String,
         histArr: JSONArray,
+        sttAlternatives: List<String>,
         allowCode: Boolean,
         onStreamDelta: (String) -> Unit,
         onStreamSentence: ((String, Int) -> Unit)?
@@ -821,6 +917,11 @@ class SynapseCloudClient(private val context: Context) {
                     put("source", modality)
                     put("surface", surface)
                     put("history", histArr)
+                    if (sttAlternatives.isNotEmpty()) {
+                        val altArr = JSONArray()
+                        sttAlternatives.take(5).forEach { altArr.put(it) }
+                        put("stt_alternatives", altArr)
+                    }
                     put("unhinged", true)
                 }.toString())
             }

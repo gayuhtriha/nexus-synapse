@@ -98,7 +98,7 @@ class MainActivity : ComponentActivity() {
     private var livePartialCaption by mutableStateOf("")
     private var liveAmplitude01 by mutableFloatStateOf(0f)
     private var speakingTurnId by mutableStateOf<String?>(null)
-    private var incomingVoiceDispatch: ((String) -> Unit)? = null
+    private var incomingVoiceDispatch: ((SttSpokenPayload) -> Unit)? = null
     private var incomingPayload by mutableStateOf<IncomingSharePayload?>(null)
 
     private val micPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -128,9 +128,9 @@ class MainActivity : ComponentActivity() {
         voice = SynapseDualNeuralVoiceEngine(
             context = this,
             onPartialCaption = { livePartialCaption = it },
-            onFinalSpoken = { spoken ->
-                livePartialCaption = spoken
-                incomingVoiceDispatch?.invoke(spoken)
+            onFinalSpoken = { payload ->
+                livePartialCaption = payload.bestTranscript
+                incomingVoiceDispatch?.invoke(payload)
             },
             onStateChanged = { liveVoiceState = it },
             onAmplitudeChanged = { liveAmplitude01 = it },
@@ -251,7 +251,7 @@ fun NexusSynapseLiquidPearlApp(
     voiceAmplitude01: Float,
     speakingTurnId: String?,
     partialCaption: String,
-    bindVoiceReceiver: ((String) -> Unit) -> Unit,
+    bindVoiceReceiver: ((SttSpokenPayload) -> Unit) -> Unit,
     onStartListening: () -> Unit,
     onRequestNotifPermission: () -> Unit
 ) {
@@ -298,6 +298,7 @@ fun NexusSynapseLiquidPearlApp(
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var input by rememberSaveable { mutableStateOf("") }
+    var pendingSttAlternatives by remember { mutableStateOf<List<String>>(emptyList()) }
     var isSending by remember { mutableStateOf(false) }
     var isCopyingAttachment by remember { mutableStateOf(false) }
     var uploadJob by remember { mutableStateOf<Job?>(null) }
@@ -436,7 +437,7 @@ fun NexusSynapseLiquidPearlApp(
         )
     }
 
-    fun submitPrompt(rawQ: String, overrideModel: String? = null, modality: String = "text", skipUserBubble: Boolean = false) {
+    fun submitPrompt(rawQ: String, overrideModel: String? = null, modality: String = "text", skipUserBubble: Boolean = false, sttAlternatives: List<String> = emptyList()) {
         val q = rawQ.trim()
         if (q.isEmpty() || isSending || isCopyingAttachment) return
         if (secret.isBlank()) {
@@ -477,6 +478,7 @@ fun NexusSynapseLiquidPearlApp(
                     requestPdfR2 = requestPdfR2,
                     r2Key = att?.r2Key,
                     modality = modality,
+                    sttAlternatives = sttAlternatives,
                     onStreamDelta = { partialClean ->
                         threads = threads.map { th ->
                             if (th.id == curTh.id) th.copy(turns = th.turns.map { m -> if (m.id == aId) m.copy(text = partialClean) else m }) else th
@@ -511,7 +513,7 @@ fun NexusSynapseLiquidPearlApp(
             val asksOnboardingFollowUp = res.answer.trimEnd().endsWith("?")
             if (shouldSpeakLive) {
                 if (res.streamedSentencesCount > 0) {
-                    voiceEngine?.markStreamComplete(showLiveOverlay || modality == "voice", asksOnboardingFollowUp)
+                    voiceEngine?.markStreamComplete(aId, res.answer, showLiveOverlay || modality == "voice", asksOnboardingFollowUp)
                 } else {
                     voiceEngine?.speakFullTurn(aId, res.answer, showLiveOverlay || modality == "voice", asksOnboardingFollowUp && showLiveOverlay)
                 }
@@ -542,9 +544,13 @@ fun NexusSynapseLiquidPearlApp(
     }
 
     SideEffect {
-        bindVoiceReceiver { spoken ->
-            if (showLiveOverlay) submitPrompt(spoken, modality = "voice")
-            else input = if (input.isBlank()) spoken else "$input $spoken"
+        bindVoiceReceiver { payload ->
+            if (showLiveOverlay) {
+                submitPrompt(payload.bestTranscript, modality = "voice", sttAlternatives = payload.alternatives)
+            } else {
+                pendingSttAlternatives = payload.alternatives
+                input = if (input.isBlank()) payload.bestTranscript else "$input ${payload.bestTranscript}"
+            }
         }
     }
 
@@ -935,7 +941,7 @@ fun NexusSynapseLiquidPearlApp(
                                 "Susun Fokus Pagi" to "Susun urutan prioritas fokus kerjaku pagi ini (08:00-11:00 WIB) dan pembagian tugas sore sesuai kesiapan tubuhku.",
                                 "Brief Hidupku" to "Apa saja konteks jadwal harian, pekerjaan, dan kebiasaan hidupku yang sudah tercatat, serta bagian apa yang belum pernah aku brief?",
                                 "Lanjut Diskusi Belajar" to "Topik teknis atau konsep belajar apa yang terakhir kita bahas di memori episodik, dan apa langkah pendalaman berikutnya?",
-                                "Korelasi 69H Kesehatan" to "Korelasikan tren tidur dan HRV Gayuh Health beberapa hari terakhir terhadap kapasitas kerjaku minggu ini."
+                                "Korelasi 83H Kesehatan" to "Korelasikan tren tidur dan HRV Gayuh Health beberapa hari terakhir terhadap kapasitas kerjaku minggu ini."
                             )
                             items(quickPrompts) { (lbl, qText) ->
                                 Box(
@@ -1319,8 +1325,10 @@ fun NexusSynapseLiquidPearlApp(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = {
                             val q = input
+                            val alts = pendingSttAlternatives
                             input = ""
-                            submitPrompt(q)
+                            pendingSttAlternatives = emptyList()
+                            submitPrompt(q, sttAlternatives = alts)
                         }),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1417,8 +1425,10 @@ fun NexusSynapseLiquidPearlApp(
                                     .background(accent)
                                     .clickable(enabled = !isSending && !isCopyingAttachment) {
                                         val q = input.ifBlank { "Analisis lampiran ini." }
+                                        val alts = pendingSttAlternatives
                                         input = ""
-                                        submitPrompt(q)
+                                        pendingSttAlternatives = emptyList()
+                                        submitPrompt(q, sttAlternatives = alts)
                                     }
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1856,8 +1866,8 @@ fun NexusSynapseLiquidPearlApp(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("Nexus Synapse v1.2.0", color = ink1, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text("Liquid Pearl OS · Dual Neural TTS · Backend v1.7.0", color = ink2, fontSize = 11.8.sp)
+                        Text("Nexus Synapse v1.2.1", color = ink1, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text("Liquid Pearl OS · Anti-Cutoff Neural TTS · Bilingual STT · Backend v1.7.1", color = ink2, fontSize = 11.8.sp)
                     }
                     Button(onClick = {
                         prefs.edit()

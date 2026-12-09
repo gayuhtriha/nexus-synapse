@@ -182,11 +182,12 @@ object SynapseAiCleaner {
     fun cleanForSpeech(raw: String): String {
         return cleanOutput(raw, allowCode = false, isStreaming = false)
             .replace(Regex("```[\\s\\S]*?```"), " ")
+            .replace(Regex("(?m)^\\s*\\|[\\s\\-:|]+\\|\\s*$"), " ")
             .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
             .replace(Regex("[`#*_>~|✦•]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-            .take(1850)
+            .take(6500)
     }
 
     fun extractPinFact(raw: String): String {
