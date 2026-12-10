@@ -1,52 +1,54 @@
 package id.gayuh.nexus.synapse
 
-import android.Manifest
-import android.content.*
-import android.content.pm.PackageManager
-import android.media.AudioManager
+import android.content.Intent
 import android.net.Uri
-import android.os.*
-import android.speech.tts.TextToSpeech
-import android.webkit.*
-import androidx.activity.*
-import androidx.activity.compose.*
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.*
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.shape.*
-import androidx.compose.foundation.text.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.*
-import androidx.compose.ui.draw.*
-import androidx.compose.ui.graphics.*
-import androidx.compose.ui.platform.*
-import androidx.compose.ui.text.*
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.*
-import androidx.compose.ui.text.style.*
-import androidx.compose.ui.unit.*
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
-import androidx.security.crypto.*
-import kotlinx.coroutines.*
-import java.util.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 @Composable
-internal fun ColumnScope.SynapseTopHeaderAndChatViewport(
+internal fun SynapseChatViewportContent(
+    modifier: Modifier = Modifier,
+    topContentPadding: Dp,
+    bottomContentPadding: Dp,
     pal: SynapseSurfacePalette,
-    secret: String,
-    models: List<Pair<String, String>>,
-    selectedModel: String,
-    onSelectModel: (String) -> Unit,
-    showModelMenu: Boolean,
-    onShowModelMenuChange: (Boolean) -> Unit,
-    gems: List<Pair<String, String>>,
-    selectedGemIdx: Int,
     activeThread: SynapseChatThread,
     listState: LazyListState,
     coachPulse: ProactiveCoachPulse?,
@@ -58,11 +60,8 @@ internal fun ColumnScope.SynapseTopHeaderAndChatViewport(
     isReadingExternalLinks: Boolean,
     modifyMenuTurnId: String?,
     onModifyMenuTurnIdChange: (String?) -> Unit,
-    toastMsg: String,
     voiceEngine: SynapseDualNeuralVoiceEngine?,
-    onToggleDrawer: () -> Unit,
     onOpenVaultTab: (Int) -> Unit,
-    onStartFreshConversation: () -> Unit,
     onSubmitPrompt: (rawQ: String, overrideModel: String?, skipUserBubble: Boolean) -> Unit,
     onOpenCanvas: (String, String) -> Unit,
     onDownloadR2Artifact: (SynapseR2Artifact) -> Unit,
@@ -72,41 +71,13 @@ internal fun ColumnScope.SynapseTopHeaderAndChatViewport(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
-    val isDaylightTheme = pal.isDaylightTheme
-    val bgApp = pal.bgApp
-    val bgCard = pal.bgCard
-    val bgSubtle = pal.bgSubtle
-    val ink1 = pal.ink1
-    val ink2 = pal.ink2
-    val accent = pal.accent
-    val emerald = pal.emerald
-    val amber = pal.amber
-    val borderCol = pal.borderCol
 
-    SynapseTopHeaderBar(
-        pal = pal,
-        secret = secret,
-        models = models,
-        selectedModel = selectedModel,
-        onSelectModel = onSelectModel,
-        showModelMenu = showModelMenu,
-        onShowModelMenuChange = onShowModelMenuChange,
-        gems = gems,
-        selectedGemIdx = selectedGemIdx,
-        onToggleDrawer = onToggleDrawer,
-        onOpenVaultTab = onOpenVaultTab,
-        onStartFreshConversation = onStartFreshConversation
-    )
-
-    Box(
-        modifier = Modifier
-            .weight(1f)
-            .fillMaxWidth()
-            .clipToBounds()
-    ) {
+    Box(modifier = modifier) {
         if (activeThread.turns.isEmpty()) {
             SynapseWelcomeEmptyStage(
                 pal = pal,
+                topPadding = topContentPadding,
+                bottomPadding = bottomContentPadding,
                 coachPulse = coachPulse,
                 incognito = incognito,
                 expandFocusCoachCard = expandFocusCoachCard,
@@ -115,328 +86,340 @@ internal fun ColumnScope.SynapseTopHeaderAndChatViewport(
                 onSubmitPrompt = onSubmitPrompt
             )
         } else {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clipToBounds(),
-                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 22.dp),
-                            verticalArrangement = Arrangement.spacedBy(24.dp)
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = topContentPadding + 8.dp,
+                    bottom = bottomContentPadding
+                ),
+                verticalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                itemsIndexed(activeThread.turns, key = { _, item -> item.id }) { idx, turn ->
+                    if (turn.isUser) {
+                        val userLinks = remember(turn.text) { SynapseClientLinkPrefetcher.detectUrlsInText(turn.text) }
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.End
                         ) {
-                            itemsIndexed(activeThread.turns, key = { _, item -> item.id }) { idx, turn ->
-                                if (turn.isUser) {
-                                    val userLinks = remember(turn.text) { SynapseClientLinkPrefetcher.detectUrlsInText(turn.text) }
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalAlignment = Alignment.End
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = 320.dp)
+                                    .calmWellSurface(
+                                        pal = pal,
+                                        shape = RoundedCornerShape(20.dp, 20.dp, 4.dp, 20.dp)
+                                    )
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                            ) {
+                                Text(
+                                    text = turn.text.trim(),
+                                    color = pal.ink1,
+                                    style = SynapseTypeTokens.Body
+                                )
+                            }
+                            if (userLinks.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(end = 4.dp)
+                                ) {
+                                    SynapseVectorIcon(glyph = SynapseGlyph.LINK_GLOBE, tint = pal.ink2, size = 14.dp)
+                                    Text(
+                                        text = userLinks.joinToString(", ") { it.label },
+                                        color = pal.ink2,
+                                        style = SynapseTypeTokens.Meta
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val isThisTurnSpeaking = speakingTurnId == turn.id && voiceState == "SPEAKING"
+                        val r2Artifacts = remember(turn.artifactsJson) {
+                            SynapseCloudClient.parseArtifactsList(turn.artifactsJson)
+                        }
+                        val androidActions = remember(turn.androidActionsJson) {
+                            SynapseAndroidActionsParser.parseActions(turn.androidActionsJson)
+                        }
+                        val readLinks = remember(turn.detectedLinksJson) {
+                            SynapseAndroidActionsParser.parseDetectedLinks(turn.detectedLinksJson)
+                        }
+
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(pal.accent.copy(alpha = 0.12f)),
+                                        contentAlignment = Alignment.Center
                                     ) {
+                                        SynapseVectorIcon(
+                                            glyph = SynapseGlyph.SPARKLE,
+                                            tint = pal.accent,
+                                            size = 14.dp,
+                                            filled = true
+                                        )
+                                    }
+                                    Text(
+                                        text = turn.meta.ifBlank { "Nexus Synapse" },
+                                        color = pal.ink2,
+                                        style = SynapseTypeTokens.Meta,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                if (turn.memoryBadge.isNotBlank()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .heightIn(min = 32.dp)
+                                            .clip(CircleShape)
+                                            .background(pal.bgSubtle)
+                                            .clickable { onOpenVaultTab(0) }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        SynapseVectorIcon(glyph = SynapseGlyph.COUNCIL, tint = pal.emerald, size = 12.dp)
+                                        Text(
+                                            text = turn.memoryBadge,
+                                            color = pal.ink2,
+                                            style = SynapseTypeTokens.Meta
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (readLinks.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(readLinks) { lnk ->
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(pal.bgSubtle)
+                                                .clickable {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(lnk.url)))
+                                                    }
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            SynapseVectorIcon(glyph = SynapseGlyph.LINK_GLOBE, tint = pal.accent, size = 14.dp)
+                                            Text(
+                                                text = lnk.label.take(36),
+                                                color = pal.ink1,
+                                                style = SynapseTypeTokens.Meta
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(12.dp))
+
+                            if (turn.text.isBlank()) {
+                                Text(
+                                    text = if (isReadingExternalLinks) "Membaca tautan dan menyusun sintesis..." else "Menyusun jawaban...",
+                                    color = pal.ink2,
+                                    style = SynapseTypeTokens.Body
+                                )
+                            } else {
+                                RichMarkdownAndVisualContent(
+                                    rawMarkdown = SynapseUiTextFormatter.tidyMarkdownProse(turn.text),
+                                    visualBlocksJson = turn.visualBlocksJson,
+                                    ink1 = pal.ink1,
+                                    ink2 = pal.ink2,
+                                    accent = pal.accent,
+                                    bgCard = pal.bgCard,
+                                    bgSubtle = pal.bgSubtle,
+                                    borderCol = pal.borderCol,
+                                    onOpenCanvas = onOpenCanvas,
+                                    onCopyText = { txt, msg ->
+                                        clipboard.setText(AnnotatedString(txt))
+                                        onShowToast(msg)
+                                    }
+                                )
+                            }
+
+                            SynapseAndroidActionCardsSection(
+                                pal = pal,
+                                actions = androidActions,
+                                onTriggerAction = { act ->
+                                    SynapseAndroidActionsParser.executeNativeAndroidAction(context, act) { msg ->
+                                        onShowToast(msg)
+                                    }
+                                }
+                            )
+
+                            if (r2Artifacts.isNotEmpty()) {
+                                Spacer(Modifier.height(12.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(r2Artifacts) { art ->
+                                        Row(
+                                            modifier = Modifier
+                                                .heightIn(min = 40.dp)
+                                                .clip(CircleShape)
+                                                .background(pal.bgSubtle)
+                                                .border(1.dp, pal.borderCol, CircleShape)
+                                                .clickable { onDownloadR2Artifact(art) }
+                                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            SynapseVectorIcon(glyph = SynapseGlyph.DOWNLOAD, tint = pal.accent, size = 16.dp)
+                                            Text(
+                                                text = "${art.fileName} · ${art.sizeKb} KB",
+                                                color = pal.ink1,
+                                                style = SynapseTypeTokens.MetaStrong
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (turn.text.isNotBlank()) {
+                                Spacer(Modifier.height(8.dp))
+                                val prevUserQ = activeThread.turns.take(idx).lastOrNull { it.isUser }?.text.orEmpty()
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    QuietInlineActionButton(
+                                        glyph = if (isThisTurnSpeaking) SynapseGlyph.STOP_AUDIO else SynapseGlyph.PLAY_AUDIO,
+                                        label = if (isThisTurnSpeaking) "Hentikan" else "Suara",
+                                        tint = if (isThisTurnSpeaking) pal.accent else pal.ink2,
+                                        activeWellColor = if (isThisTurnSpeaking) pal.accent.copy(alpha = 0.12f) else pal.bgApp,
+                                        filled = isThisTurnSpeaking
+                                    ) {
+                                        if (isThisTurnSpeaking) voiceEngine?.stopAll()
+                                        else voiceEngine?.speakFullTurn(turn.id, turn.text, false)
+                                    }
+
+                                    QuietInlineActionButton(
+                                        glyph = SynapseGlyph.COPY,
+                                        label = "Salin",
+                                        tint = pal.ink2
+                                    ) {
+                                        clipboard.setText(AnnotatedString(SynapseMarkdownAst.stripMarkdownPlain(turn.text)))
+                                        onShowToast("Jawaban disalin")
+                                    }
+
+                                    QuietInlineActionButton(
+                                        glyph = SynapseGlyph.PIN,
+                                        label = "Pin",
+                                        tint = pal.ink2
+                                    ) {
+                                        onPinDraft("GLOBAL", SynapseAiCleaner.extractPinFact(turn.text))
+                                    }
+
+                                    Box {
                                         Box(
                                             modifier = Modifier
-                                                .widthIn(max = 338.dp)
-                                                .liquidGlassBubble(
-                                                    isDaylight = isDaylightTheme,
-                                                    shape = RoundedCornerShape(24.dp, 24.dp, 6.dp, 24.dp),
-                                                    tint = accent,
-                                                    elevation = 6.dp
-                                                )
-                                                .padding(horizontal = 18.dp, vertical = 13.dp)
+                                                .size(SynapseSpaceTokens.minTouch)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { onModifyMenuTurnIdChange(turn.id) },
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Text(
-                                                text = turn.text.trim(),
-                                                color = ink1,
-                                                fontSize = 15.8.sp,
-                                                lineHeight = 24.2.sp,
-                                                letterSpacing = 0.1.sp
+                                            SynapseVectorIcon(
+                                                glyph = SynapseGlyph.MORE_HORIZ,
+                                                tint = pal.ink2,
+                                                size = 18.dp
                                             )
                                         }
-                                        if (userLinks.isNotEmpty()) {
-                                            Spacer(Modifier.height(6.dp))
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .background(accent.copy(alpha = 0.14f))
-                                                    .padding(horizontal = 12.dp, vertical = 5.dp)
-                                            ) {
-                                                GeminiGlyphIcon(GeminiGlyph.LINK_GLOBE, accent, size = 14.dp)
-                                                Text(
-                                                    text = "Link terbaca: ${userLinks.joinToString(", ") { it.label }}",
-                                                    color = accent,
-                                                    fontSize = 12.6.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    val isThisTurnSpeaking = speakingTurnId == turn.id && voiceState == "SPEAKING"
-                                    val r2Artifacts = remember(turn.artifactsJson) {
-                                        SynapseCloudClient.parseArtifactsList(turn.artifactsJson)
-                                    }
-                                    val androidActions = remember(turn.androidActionsJson) {
-                                        SynapseAndroidActionsParser.parseActions(turn.androidActionsJson)
-                                    }
-                                    val readLinks = remember(turn.detectedLinksJson) {
-                                        SynapseAndroidActionsParser.parseDetectedLinks(turn.detectedLinksJson)
-                                    }
 
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 2.dp)
-                                    ) {
-                                        // Gemini Assistant Sparkle Avatar + Larger Telemetry Header
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                        DropdownMenu(
+                                            expanded = modifyMenuTurnId == turn.id,
+                                            onDismissRequest = { onModifyMenuTurnIdChange(null) }
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.weight(1f),
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(30.dp)
-                                                        .clip(CircleShape)
-                                                        .background(accent.copy(alpha = 0.16f)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    SynapseVectorIcon(SynapseGlyph.SPARKLE, accent, size = 16.dp, filled = true)
-                                                }
-                                                Text(
-                                                    text = turn.meta.ifBlank { "Nexus Synapse · Multi-Agent" },
-                                                    color = ink2,
-                                                    fontSize = 13.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
+                                            listOf(
+                                                "Ringkas jawaban" to "Ringkas jawaban di atas menjadi poin-poin inti yang padat.",
+                                                "Perdalam dengan data" to "Perdalam jawaban di atas dengan contoh, tabel, atau angka konkret.",
+                                                "Bahasa lebih santai" to "Tulis ulang jawaban di atas dengan bahasa santai dan hangat.",
+                                                "Format laporan eksekutif" to "Tulis ulang jawaban di atas dengan gaya laporan eksekutif."
+                                            ).forEach { (lbl, instr) ->
+                                                DropdownMenuItem(
+                                                    text = { Text(lbl, style = SynapseTypeTokens.Label, color = pal.ink1) },
+                                                    onClick = {
+                                                        onModifyMenuTurnIdChange(null)
+                                                        onSubmitPrompt(instr, null, false)
+                                                    }
                                                 )
                                             }
-                                            if (turn.memoryBadge.isNotBlank()) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .clip(CircleShape)
-                                                        .background(emerald.copy(alpha = 0.15f))
-                                                        .border(1.dp, emerald.copy(alpha = 0.42f), CircleShape)
-                                                        .clickable {
-                                                            onOpenVaultTab(0)
-                                                        }
-                                                        .padding(horizontal = 11.dp, vertical = 5.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                ) {
-                                                    ConstellationGlyphIcon(emerald, size = 13.dp)
-                                                    Text(
-                                                        text = turn.memoryBadge,
-                                                        color = emerald,
-                                                        fontSize = 12.2.sp,
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                }
-                                            }
-                                        }
 
-                                        if (readLinks.isNotEmpty()) {
-                                            Spacer(Modifier.height(8.dp))
-                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                items(readLinks) { lnk ->
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .clip(CircleShape)
-                                                            .background(bgSubtle)
-                                                            .border(1.dp, borderCol, CircleShape)
-                                                            .clickable {
-                                                                runCatching {
-                                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(lnk.url)))
-                                                                }
-                                                            }
-                                                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                    ) {
-                                                        GeminiGlyphIcon(GeminiGlyph.LINK_GLOBE, accent, size = 14.dp)
+                                            if (prevUserQ.isNotBlank()) {
+                                                HorizontalDivider(color = pal.borderCol)
+                                                DropdownMenuItem(
+                                                    text = {
                                                         Text(
-                                                            text = lnk.label.take(38),
-                                                            color = ink1,
-                                                            fontSize = 12.8.sp,
-                                                            fontWeight = FontWeight.Medium
+                                                            text = "Ulangi dengan Claude Sonnet 5.5",
+                                                            style = SynapseTypeTokens.LabelStrong,
+                                                            color = pal.accent
                                                         )
+                                                    },
+                                                    onClick = {
+                                                        onModifyMenuTurnIdChange(null)
+                                                        onSubmitPrompt(prevUserQ, "claude-sonnet-5-5", true)
                                                     }
-                                                }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = "Jalankan Sidang 3-Cortex",
+                                                            style = SynapseTypeTokens.LabelStrong,
+                                                            color = pal.accent
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        onModifyMenuTurnIdChange(null)
+                                                        onSubmitPrompt(prevUserQ, "council", true)
+                                                    }
+                                                )
                                             }
-                                        }
 
-                                        Spacer(Modifier.height(12.dp))
-
-                                        if (turn.text.isBlank()) {
-                                            Text(
-                                                text = if (isReadingExternalLinks) "Mengekstrak isi link & menyusun sintesis..." else "Menyusun jawaban...",
-                                                color = ink2,
-                                                fontSize = 16.sp
-                                            )
-                                        } else {
-                                            RichMarkdownAndVisualContent(
-                                                rawMarkdown = SynapseUiTextFormatter.tidyMarkdownProse(turn.text),
-                                                visualBlocksJson = turn.visualBlocksJson,
-                                                ink1 = ink1,
-                                                ink2 = ink2,
-                                                accent = accent,
-                                                bgCard = bgCard,
-                                                bgSubtle = bgSubtle,
-                                                borderCol = borderCol,
-                                                onOpenCanvas = onOpenCanvas,
-                                                onCopyText = { txt, msg ->
-                                                    clipboard.setText(AnnotatedString(txt))
-                                                    onShowToast(msg)
+                                            HorizontalDivider(color = pal.borderCol)
+                                            DropdownMenuItem(
+                                                text = { Text("Buka di Nexus Canvas", style = SynapseTypeTokens.Label, color = pal.ink1) },
+                                                onClick = {
+                                                    onModifyMenuTurnIdChange(null)
+                                                    onOpenCanvas("md", turn.text)
                                                 }
                                             )
-                                        }
-
-                                        // 1-Tap Native Android Action Intent Cards (Alarm, Timer, Calendar)
-                                        SynapseAndroidActionCardsSection(
-                                            actions = androidActions,
-                                            bgCard = bgCard,
-                                            ink1 = ink1,
-                                            ink2 = ink2,
-                                            accent = accent,
-                                            emerald = emerald,
-                                            amber = amber,
-                                            borderCol = borderCol,
-                                            onTriggerAction = { act ->
-                                                SynapseAndroidActionsParser.executeNativeAndroidAction(context, act) { msg ->
-                                                    onShowToast(msg)
-                                                }
-                                            }
-                                        )
-
-                                        // 1-Tap Direct R2 Vault Artifact Download Pills
-                                        if (r2Artifacts.isNotEmpty()) {
-                                            Spacer(Modifier.height(12.dp))
-                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                items(r2Artifacts) { art ->
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .clip(CircleShape)
-                                                            .background(accent.copy(alpha = 0.16f))
-                                                            .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
-                                                            .clickable { onDownloadR2Artifact(art) }
-                                                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                                    ) {
-                                                        SynapseVectorIcon(SynapseGlyph.DOWNLOAD, accent, size = 15.dp)
-                                                        Text(
-                                                            text = "Unduh R2: ${art.fileName} (${art.sizeKb} KB)",
-                                                            color = accent,
-                                                            fontSize = 13.4.sp,
-                                                            fontWeight = FontWeight.Bold
-                                                        )
+                                            DropdownMenuItem(
+                                                text = { Text("Simpan sebagai PDF", style = SynapseTypeTokens.Label, color = pal.ink1) },
+                                                onClick = {
+                                                    onModifyMenuTurnIdChange(null)
+                                                    scope.launch {
+                                                        SynapsePdfExporter.exportTurnToPdfDownloads(context, activeThread.title, turn.text, turn.meta)
+                                                            .onSuccess { fName -> onShowToast("Tersimpan di Unduhan: $fName") }
+                                                            .onFailure { e -> onShowToast("Gagal ekspor PDF: ${e.message}") }
                                                     }
                                                 }
-                                            }
-                                        }
-
-                                        // Larger Gemini-Scale Action Row Below AI Response (40.dp touch targets, 13.5.sp text)
-                                        if (turn.text.isNotBlank()) {
-                                            Spacer(Modifier.height(14.dp))
-                                            val prevUserQ = activeThread.turns.take(idx).lastOrNull { it.isUser }?.text.orEmpty()
-
-                                            LazyRow(
-                                                contentPadding = PaddingValues(end = 18.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                item {
-                                                    VectorActionChip(
-                                                        glyph = if (isThisTurnSpeaking) SynapseGlyph.STOP_AUDIO else SynapseGlyph.PLAY_AUDIO,
-                                                        label = if (isThisTurnSpeaking) "Hentikan" else "Dengarkan",
-                                                        textColor = if (isThisTurnSpeaking) emerald else ink1,
-                                                        bgColor = if (isThisTurnSpeaking) emerald.copy(alpha = 0.18f) else bgSubtle,
-                                                        bold = isThisTurnSpeaking
-                                                    ) {
-                                                        if (isThisTurnSpeaking) voiceEngine?.stopAll()
-                                                        else voiceEngine?.speakFullTurn(turn.id, turn.text, false)
-                                                    }
-                                                }
-                                                item {
-                                                    VectorActionChip(SynapseGlyph.COPY, "Salin", ink1, bgSubtle) {
-                                                        clipboard.setText(AnnotatedString(SynapseMarkdownAst.stripMarkdownPlain(turn.text)))
-                                                        onShowToast("Jawaban disalin")
-                                                    }
-                                                }
-                                                item {
-                                                    Box {
-                                                        VectorActionChip(SynapseGlyph.REFRESH, "Ubah Gaya", ink1, bgSubtle) {
-                                                            onModifyMenuTurnIdChange(turn.id)
-                                                        }
-                                                        DropdownMenu(expanded = modifyMenuTurnId == turn.id, onDismissRequest = { onModifyMenuTurnIdChange(null) }) {
-                                                            listOf(
-                                                                "Lebih Ringkas" to "Ringkas jawaban di atas menjadi poin-poin inti yang padat.",
-                                                                "Lebih Mendalam" to "Perdalam jawaban di atas dengan contoh, tabel, atau angka konkret.",
-                                                                "Lebih Santai" to "Tulis ulang jawaban di atas dengan bahasa santai dan hangat.",
-                                                                "Format Eksekutif" to "Tulis ulang jawaban di atas dengan gaya laporan eksekutif."
-                                                            ).forEach { (lbl, instr) ->
-                                                                DropdownMenuItem(
-                                                                    text = { Text(lbl, fontSize = 15.sp) },
-                                                                    onClick = { onModifyMenuTurnIdChange(null); onSubmitPrompt(instr, null, false) }
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                if (prevUserQ.isNotBlank()) {
-                                                    item {
-                                                        VectorActionChip(SynapseGlyph.SPARKLE, "Sonnet 5.5", accent, accent.copy(alpha = 0.14f), bold = true) {
-                                                            onSubmitPrompt(prevUserQ, "claude-sonnet-5-5", true)
-                                                        }
-                                                    }
-                                                    item {
-                                                        VectorActionChip(SynapseGlyph.COUNCIL, "Sidang 3-Cortex", accent, accent.copy(alpha = 0.14f), bold = true) {
-                                                            onSubmitPrompt(prevUserQ, "council", true)
-                                                        }
-                                                    }
-                                                }
-                                                item {
-                                                    VectorActionChip(SynapseGlyph.PIN, "Pin Memori", ink2, bgSubtle) {
-                                                        onPinDraft("GLOBAL", SynapseAiCleaner.extractPinFact(turn.text))
-                                                    }
-                                                }
-                                                item {
-                                                    VectorActionChip(SynapseGlyph.PDF_DOC, "PDF", ink2, bgSubtle) {
-                                                        scope.launch {
-                                                            SynapsePdfExporter.exportTurnToPdfDownloads(context, activeThread.title, turn.text, turn.meta)
-                                                                .onSuccess { fName -> onShowToast("Tersimpan di Unduhan: $fName") }
-                                                                .onFailure { e -> onShowToast("Gagal ekspor PDF: ${e.message}") }
-                                                        }
-                                                    }
-                                                }
-                                                item {
-                                                    VectorActionChip(SynapseGlyph.CANVAS_WIN, "Canvas", ink2, bgSubtle) {
-                                                        onOpenCanvas("md", turn.text)
-                                                    }
-                                                }
-                                            }
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
                     }
-    }
-
-                if (toastMsg.isNotBlank()) {
-                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(ink1)
-                                .padding(horizontal = 18.dp, vertical = 9.dp)
-                        ) {
-                            Text(toastMsg, color = bgApp, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
                 }
+            }
+        }
+    }
 }

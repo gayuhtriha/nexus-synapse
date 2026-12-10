@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -141,7 +142,7 @@ object SynapseMarkdownAst {
                         withStyle(
                             SpanStyle(
                                 color = accent,
-                                background = accent.copy(alpha = 0.13f),
+                                background = accent.copy(alpha = 0.12f),
                                 fontWeight = FontWeight.SemiBold
                             )
                         ) {
@@ -152,8 +153,8 @@ object SynapseMarkdownAst {
                         withStyle(
                             SpanStyle(
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 13.4.sp,
-                                color = accent,
+                                fontSize = 14.sp,
+                                color = ink1,
                                 background = codeBg,
                                 fontWeight = FontWeight.Medium
                             )
@@ -162,7 +163,7 @@ object SynapseMarkdownAst {
                         }
                     }
                     (tok.startsWith("**") && tok.endsWith("**")) || (tok.startsWith("__") && tok.endsWith("__")) -> {
-                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = ink1)) {
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = ink1)) {
                             append(tok.substring(2, tok.length - 2))
                         }
                     }
@@ -177,7 +178,7 @@ object SynapseMarkdownAst {
                         withStyle(
                             SpanStyle(
                                 color = accent,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Medium,
                                 textDecoration = TextDecoration.Underline
                             )
                         ) {
@@ -234,19 +235,12 @@ object SynapseMarkdownAst {
                 val rawLine = lines[i]
                 val trimmed = rawLine.trim()
 
-                if (trimmed.isEmpty()) {
+                if (trimmed.isEmpty() || Regex("^[-*_]{3,}$").matches(trimmed)) {
                     flushPara()
                     i++
                     continue
                 }
 
-                if (Regex("^[-*_]{3,}$").matches(trimmed)) {
-                    flushPara()
-                    i++
-                    continue
-                }
-
-                // Markdown Pipe Table detection
                 if (i + 1 < lines.size && TABLE_ROW_RE.matches(trimmed) && TABLE_SEP_RE.matches(lines[i + 1].trim())) {
                     flushPara()
                     val headers = splitPipeRow(trimmed)
@@ -352,7 +346,6 @@ object SynapseVisualParser {
         if (rawMarkdown.length < 35) return ParsedVisualSuite(emptyList(), emptyList(), emptyList())
         val plain = rawMarkdown.replace("**", "")
 
-        // 1. Extract KPI Metrics (Physiology / Summary Scores / Key Totals)
         val kpis = mutableListOf<KpiMetricItem>()
         val seenKpiLabels = mutableSetOf<String>()
 
@@ -381,7 +374,6 @@ object SynapseVisualParser {
             kpis.add(KpiMetricItem("Total Mingguan", "${m.groupValues[1]} jam", null, "Akumulasi"))
         }
 
-        // 2. Extract Schedule Timeline Slots
         val schedule = mutableListOf<ScheduleSlotItem>()
         for (line in rawMarkdown.lines()) {
             val trimmed = line.trim()
@@ -402,7 +394,6 @@ object SynapseVisualParser {
             }
         }
 
-        // 3. Extract Charts from Markdown Tables or Backend visual_blocks or Comparable Metric Lists
         val charts = mutableListOf<AutoChartData>()
         val astBlocks = SynapseMarkdownAst.parseBlocks(rawMarkdown)
         val tables = astBlocks.mapNotNull { (it as? MdAstBlock.Table)?.data }.toMutableList()
@@ -430,7 +421,6 @@ object SynapseVisualParser {
 
         for (tbl in tables) {
             if (tbl.rows.size >= 3 && tbl.headers.size >= 2) {
-                // Find first column after col 0 that has numeric values across >= 3 rows
                 for (colIdx in 1 until tbl.headers.size) {
                     val pts = tbl.rows.mapNotNull { r ->
                         val lbl = r.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -515,7 +505,7 @@ fun RichMarkdownAndVisualContent(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(11.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (visualSuite.kpis.size >= 2) {
             KpiSummaryGridCard(
@@ -523,6 +513,7 @@ fun RichMarkdownAndVisualContent(
                 ink1 = ink1,
                 ink2 = ink2,
                 accent = accent,
+                bgCard = bgCard,
                 bgSubtle = bgSubtle,
                 borderCol = borderCol
             )
@@ -534,7 +525,7 @@ fun RichMarkdownAndVisualContent(
                 ink1 = ink1,
                 ink2 = ink2,
                 accent = accent,
-                bgSubtle = bgSubtle,
+                bgCard = bgCard,
                 borderCol = borderCol
             )
         }
@@ -545,6 +536,7 @@ fun RichMarkdownAndVisualContent(
                 ink1 = ink1,
                 ink2 = ink2,
                 accent = accent,
+                bgCard = bgCard,
                 bgSubtle = bgSubtle,
                 borderCol = borderCol
             )
@@ -553,31 +545,12 @@ fun RichMarkdownAndVisualContent(
         blocks.forEach { blk ->
             when (blk) {
                 is MdAstBlock.Heading -> {
-                    val fSize = when (blk.level) {
-                        1 -> 18.5.sp
-                        2 -> 17.sp
-                        else -> 15.6.sp
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 1.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.5.dp)
-                                .height(16.dp)
-                                .clip(CircleShape)
-                                .background(accent)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = blk.text,
-                            color = ink1,
-                            fontSize = fSize,
-                            lineHeight = 23.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    Text(
+                        text = blk.text,
+                        color = ink1,
+                        style = if (blk.level <= 2) SynapseTypeTokens.Title else SynapseTypeTokens.BodyStrong,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
                 }
 
                 is MdAstBlock.BulletItem -> {
@@ -590,14 +563,14 @@ fun RichMarkdownAndVisualContent(
                         Box(
                             modifier = Modifier
                                 .width(20.dp)
-                                .padding(top = 9.5.dp),
+                                .padding(top = 10.dp),
                             contentAlignment = Alignment.TopStart
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(6.dp)
+                                    .size(5.dp)
                                     .clip(CircleShape)
-                                    .background(accent)
+                                    .background(ink2)
                             )
                         }
                         Text(
@@ -605,9 +578,7 @@ fun RichMarkdownAndVisualContent(
                                 SynapseMarkdownAst.toRichAnnotatedString(blk.text, ink1, accent, bgSubtle)
                             },
                             color = ink1,
-                            fontSize = 15.8.sp,
-                            lineHeight = 24.4.sp,
-                            letterSpacing = 0.1.sp,
+                            style = SynapseTypeTokens.Body,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -620,30 +591,18 @@ fun RichMarkdownAndVisualContent(
                             .padding(start = (blk.indent * 16).dp),
                         verticalAlignment = Alignment.Top
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .widthIn(min = 30.dp)
-                                .padding(top = 2.dp, end = 8.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(accent.copy(alpha = 0.14f))
-                                .padding(horizontal = 6.5.dp, vertical = 2.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = blk.badge,
-                                color = accent,
-                                fontSize = 12.4.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        Text(
+                            text = blk.badge,
+                            color = ink2,
+                            style = SynapseTypeTokens.BodyMedium,
+                            modifier = Modifier.widthIn(min = 24.dp).padding(end = 8.dp)
+                        )
                         Text(
                             text = remember(blk.text, ink1, accent, bgSubtle) {
                                 SynapseMarkdownAst.toRichAnnotatedString(blk.text, ink1, accent, bgSubtle)
                             },
                             color = ink1,
-                            fontSize = 15.8.sp,
-                            lineHeight = 24.4.sp,
-                            letterSpacing = 0.1.sp,
+                            style = SynapseTypeTokens.Body,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -653,24 +612,24 @@ fun RichMarkdownAndVisualContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .liquidGlassSurface(isDaylight = bgCard.red > 0.5f, cornerRadius = 15.dp, tint = accent, elevation = 4.dp)
-                            .padding(13.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(bgSubtle)
+                            .padding(12.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .width(3.dp)
                                 .heightIn(min = 20.dp)
                                 .clip(CircleShape)
-                                .background(accent)
+                                .background(ink2)
                         )
-                        Spacer(Modifier.width(9.dp))
+                        Spacer(Modifier.width(12.dp))
                         Text(
                             text = remember(blk.text, ink1, accent, bgCard) {
                                 SynapseMarkdownAst.toRichAnnotatedString(blk.text, ink1, accent, bgCard)
                             },
                             color = ink1,
-                            fontSize = 14.3.sp,
-                            lineHeight = 25.5.sp
+                            style = SynapseTypeTokens.Label
                         )
                     }
                 }
@@ -692,55 +651,50 @@ fun RichMarkdownAndVisualContent(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF0F172A))
-                            .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(bgSubtle)
+                            .border(1.dp, borderCol, RoundedCornerShape(16.dp))
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color(0x18FFFFFF))
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = blk.lang.uppercase(),
-                                color = Color(0xFF93C5FD),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                text = blk.lang.ifBlank { "code" },
+                                color = ink2,
+                                style = SynapseTypeTokens.MetaStrong
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                 if (blk.lang in listOf("html", "svg", "xml", "md")) {
                                     Text(
-                                        text = "Buka Canvas",
-                                        color = Color(0xFF60A5FA),
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        text = "Canvas",
+                                        color = accent,
+                                        style = SynapseTypeTokens.MetaStrong,
                                         modifier = Modifier.clickable { onOpenCanvas(blk.lang, blk.code) }
                                     )
                                 }
                                 Text(
-                                    text = "Salin Kode",
-                                    color = Color(0xFFE2E8F0),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    text = "Salin",
+                                    color = ink1,
+                                    style = SynapseTypeTokens.MetaStrong,
                                     modifier = Modifier.clickable { onCopyText(blk.code, "Kode disalin") }
                                 )
                             }
                         }
+                        HorizontalDivider(thickness = 0.5.dp, color = borderCol)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
-                                .padding(12.dp)
+                                .padding(16.dp)
                         ) {
                             Text(
                                 text = blk.code,
-                                color = Color(0xFFF8FAFC),
-                                fontSize = 12.8.sp,
-                                fontFamily = FontFamily.Monospace,
-                                lineHeight = 19.sp
+                                color = ink1,
+                                style = SynapseTypeTokens.Label.copy(fontFamily = FontFamily.Monospace)
                             )
                         }
                     }
@@ -752,9 +706,7 @@ fun RichMarkdownAndVisualContent(
                             SynapseMarkdownAst.toRichAnnotatedString(blk.text, ink1, accent, bgSubtle)
                         },
                         color = ink1,
-                        fontSize = 15.8.sp,
-                        lineHeight = 24.4.sp,
-                        letterSpacing = 0.1.sp
+                        style = SynapseTypeTokens.Body
                     )
                 }
             }
@@ -768,6 +720,7 @@ private fun KpiSummaryGridCard(
     ink1: Color,
     ink2: Color,
     accent: Color,
+    bgCard: Color,
     bgSubtle: Color,
     borderCol: Color
 ) {
@@ -775,16 +728,16 @@ private fun KpiSummaryGridCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlassSurface(isDaylight = bgSubtle.red > 0.5f, cornerRadius = 18.dp, elevation = 5.dp)
-            .padding(11.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(bgCard)
+            .border(1.dp, borderCol, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "RINGKASAN METRIK INTI",
+            text = "Ringkasan Metrik",
             color = ink2,
-            fontSize = 10.6.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.7.sp
+            style = SynapseTypeTokens.MetaStrong
         )
         rows.forEach { pair ->
             Row(
@@ -792,46 +745,35 @@ private fun KpiSummaryGridCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 pair.forEach { item ->
-                    Row(
+                    // Borderless tinted well inside card (zero nested bordered cards!)
+                    Column(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
                             .background(bgSubtle)
-                            .border(1.dp, borderCol, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.label, color = ink2, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(item.valueText, color = ink1, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-                            if (item.subNote.isNotBlank()) {
-                                Text(item.subNote, color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            }
-                        }
-                        if (item.ratio01 != null) {
-                            val ringCol = when {
-                                item.ratio01 >= 0.75f -> Color(0xFF10B981)
-                                item.ratio01 >= 0.50f -> accent
-                                else -> Color(0xFFF59E0B)
-                            }
-                            Canvas(modifier = Modifier.size(32.dp)) {
-                                val sw = 3.6.dp.toPx()
-                                drawArc(
-                                    color = ringCol.copy(alpha = 0.18f),
-                                    startAngle = -90f,
-                                    sweepAngle = 360f,
-                                    useCenter = false,
-                                    style = Stroke(width = sw, cap = StrokeCap.Round)
-                                )
-                                drawArc(
-                                    color = ringCol,
-                                    startAngle = -90f,
-                                    sweepAngle = 360f * item.ratio01.coerceIn(0f, 1f),
-                                    useCenter = false,
-                                    style = Stroke(width = sw, cap = StrokeCap.Round)
-                                )
-                            }
+                        Text(
+                            text = item.label,
+                            color = ink2,
+                            style = SynapseTypeTokens.Meta,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = item.valueText,
+                            color = ink1,
+                            style = SynapseTypeTokens.Title.copy(fontFeatureSettings = "tnum"),
+                            maxLines = 1
+                        )
+                        if (item.subNote.isNotBlank()) {
+                            Text(
+                                text = item.subNote,
+                                color = accent,
+                                style = SynapseTypeTokens.Meta,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -849,16 +791,18 @@ private fun ScheduleTimelineCard(
     ink1: Color,
     ink2: Color,
     accent: Color,
-    bgSubtle: Color,
+    bgCard: Color,
     borderCol: Color
 ) {
     val maxDur = (slots.mapNotNull { it.durationHours }.maxOrNull() ?: 8f).coerceAtLeast(1f)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlassSurface(isDaylight = bgSubtle.red > 0.5f, cornerRadius = 18.dp, elevation = 5.dp)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(bgCard)
+            .border(1.dp, borderCol, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -866,19 +810,16 @@ private fun ScheduleTimelineCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "LINIMASA JADWAL TERSTRUKTUR",
+                text = "Linimasa Jadwal",
                 color = ink2,
-                fontSize = 10.6.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.7.sp
+                style = SynapseTypeTokens.MetaStrong
             )
             val totalKnown = slots.mapNotNull { it.durationHours }.sum()
             if (totalKnown > 0f) {
                 Text(
-                    text = "${if (totalKnown % 1f == 0f) totalKnown.roundToInt().toString() else "%.1f".format(Locale.US, totalKnown)} jam tercatat",
+                    text = "${if (totalKnown % 1f == 0f) totalKnown.roundToInt().toString() else "%.1f".format(Locale.US, totalKnown)} jam",
                     color = accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
+                    style = SynapseTypeTokens.MetaStrong
                 )
             }
         }
@@ -886,32 +827,19 @@ private fun ScheduleTimelineCard(
         slots.forEach { s ->
             val frac = ((s.durationHours ?: 0f) / maxDur).coerceIn(0.08f, 1f)
             val isRest = (s.durationHours ?: 1f) == 0f
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(s.dayOrSlot, color = ink1, fontSize = 13.2.sp, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(s.timeWindow, color = ink2, fontSize = 12.2.sp, fontWeight = FontWeight.Medium)
-                        if (s.durationHours != null && s.durationHours > 0f) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(accent.copy(alpha = 0.14f))
-                                    .padding(horizontal = 7.dp, vertical = 1.5.dp)
-                            ) {
-                                val hTxt = if (s.durationHours % 1f == 0f) "${s.durationHours.roundToInt()}j" else "%.1fj".format(Locale.US, s.durationHours)
-                                Text(hTxt, color = accent, fontSize = 10.8.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
+                    Text(s.dayOrSlot, color = ink1, style = SynapseTypeTokens.LabelStrong)
+                    Text(s.timeWindow, color = ink2, style = SynapseTypeTokens.Meta)
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(6.dp)
+                        .height(4.dp)
                         .clip(CircleShape)
                         .background(borderCol)
                 ) {
@@ -920,10 +848,7 @@ private fun ScheduleTimelineCard(
                             .fillMaxWidth(if (isRest) 1f else frac)
                             .fillMaxHeight()
                             .clip(CircleShape)
-                            .background(
-                                if (isRest) Color(0xFF10B981).copy(alpha = 0.45f)
-                                else accent
-                            )
+                            .background(if (isRest) ink2.copy(alpha = 0.35f) else accent)
                     )
                 }
             }
@@ -937,6 +862,7 @@ private fun AutoMetricChartCard(
     ink1: Color,
     ink2: Color,
     accent: Color,
+    bgCard: Color,
     bgSubtle: Color,
     borderCol: Color
 ) {
@@ -949,30 +875,35 @@ private fun AutoMetricChartCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlassSurface(isDaylight = bgSubtle.red > 0.5f, cornerRadius = 18.dp, elevation = 5.dp)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(bgCard)
+            .border(1.dp, borderCol, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(chart.title, color = ink1, fontSize = 13.2.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("Ketuk titik data untuk detail", color = ink2, fontSize = 10.8.sp)
-            }
+            Text(
+                text = chart.title,
+                color = ink1,
+                style = SynapseTypeTokens.LabelStrong,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(accent.copy(alpha = 0.14f))
-                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(bgSubtle)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text(
                     text = "${selectedPt.label}: ${selectedPt.displayValue}",
                     color = accent,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold
+                    style = SynapseTypeTokens.MetaStrong
                 )
             }
         }
@@ -981,7 +912,6 @@ private fun AutoMetricChartCard(
         val maxV = pts.maxOf { it.value }
         val span = (maxV - minV).takeIf { it > 0.0001f } ?: 1f
 
-        // Non-blocking tap gesture so vertical LazyColumn scroll stays 100% smooth
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1000,11 +930,10 @@ private fun AutoMetricChartCard(
         ) {
             val padX = 12.dp.toPx()
             val padTop = 12.dp.toPx()
-            val padBot = 14.dp.toPx()
+            val padBot = 12.dp.toPx()
             val usableW = (size.width - padX * 2).coerceAtLeast(1f)
             val usableH = (size.height - padTop - padBot).coerceAtLeast(1f)
 
-            // Subtle horizontal guide lines
             for (g in 0..2) {
                 val gy = padTop + usableH * (g / 2f)
                 drawLine(
@@ -1036,7 +965,7 @@ private fun AutoMetricChartCard(
                 drawPath(
                     path = fillPath,
                     brush = Brush.verticalGradient(
-                        colors = listOf(accent.copy(alpha = 0.26f), Color.Transparent),
+                        colors = listOf(accent.copy(alpha = 0.18f), Color.Transparent),
                         startY = padTop,
                         endY = padTop + usableH
                     )
@@ -1044,13 +973,13 @@ private fun AutoMetricChartCard(
                 drawPath(
                     path = linePath,
                     color = accent,
-                    style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round)
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
                 )
                 coords.forEachIndexed { idx, c ->
                     val sel = idx == safeIdx
                     drawCircle(
-                        color = if (sel) accent else accent.copy(alpha = 0.65f),
-                        radius = if (sel) 5.5.dp.toPx() else 3.2.dp.toPx(),
+                        color = if (sel) accent else accent.copy(alpha = 0.55f),
+                        radius = if (sel) 5.dp.toPx() else 3.dp.toPx(),
                         center = c
                     )
                 }
@@ -1058,7 +987,7 @@ private fun AutoMetricChartCard(
                 val baseMin = minOf(0f, minV)
                 val barSpan = (maxV - baseMin).takeIf { it > 0.0001f } ?: 1f
                 val slotW = usableW / pts.size
-                val barW = (slotW * 0.58f).coerceIn(8.dp.toPx(), 36.dp.toPx())
+                val barW = (slotW * 0.56f).coerceIn(8.dp.toPx(), 32.dp.toPx())
                 pts.forEachIndexed { idx, p ->
                     val cx = padX + slotW * idx + slotW * 0.5f
                     val frac = ((p.value - baseMin) / barSpan).coerceIn(0.06f, 1f)
@@ -1066,7 +995,7 @@ private fun AutoMetricChartCard(
                     val topY = padTop + (usableH - bh)
                     val sel = idx == safeIdx
                     drawRoundRect(
-                        color = if (sel) accent else accent.copy(alpha = 0.48f),
+                        color = if (sel) accent else accent.copy(alpha = 0.40f),
                         topLeft = Offset(cx - barW / 2f, topY),
                         size = Size(barW, bh),
                         cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
@@ -1079,11 +1008,11 @@ private fun AutoMetricChartCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(pts.first().label, color = ink2, fontSize = 10.4.sp, maxLines = 1)
+            Text(pts.first().label, color = ink2, style = SynapseTypeTokens.Meta, maxLines = 1)
             if (pts.size > 2) {
-                Text(pts[pts.size / 2].label, color = ink2, fontSize = 10.4.sp, maxLines = 1)
+                Text(pts[pts.size / 2].label, color = ink2, style = SynapseTypeTokens.Meta, maxLines = 1)
             }
-            Text(pts.last().label, color = ink2, fontSize = 10.4.sp, maxLines = 1)
+            Text(pts.last().label, color = ink2, style = SynapseTypeTokens.Meta, maxLines = 1)
         }
     }
 }
@@ -1106,34 +1035,34 @@ private fun MarkdownTableCard(
                 table.headers.getOrNull(col)?.length ?: 6,
                 table.rows.maxOfOrNull { it.getOrNull(col)?.length ?: 0 } ?: 6
             )
-            (maxChars * 7.6f + 26f).coerceIn(86f, 225f).dp
+            (maxChars * 8f + 24f).coerceIn(88f, 224f).dp
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlassSurface(isDaylight = bgCard.red > 0.5f, cornerRadius = 18.dp, elevation = 5.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(bgCard)
+            .border(1.dp, borderCol, RoundedCornerShape(16.dp))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(bgSubtle)
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "${table.headers.size} Kolom · ${table.rows.size} Baris",
+                text = "${table.headers.size} kolom · ${table.rows.size} baris",
                 color = ink2,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
+                style = SynapseTypeTokens.Meta
             )
             Text(
                 text = "Salin CSV",
                 color = accent,
-                fontSize = 11.2.sp,
-                fontWeight = FontWeight.Bold,
+                style = SynapseTypeTokens.MetaStrong,
                 modifier = Modifier.clickable {
                     val csv = buildString {
                         appendLine(table.headers.joinToString(",") { "\"${it.replace("\"", "\"\"")}\"" })
@@ -1153,40 +1082,39 @@ private fun MarkdownTableCard(
         ) {
             Row(
                 modifier = Modifier
-                    .background(accent.copy(alpha = 0.10f))
-                    .padding(horizontal = 8.dp, vertical = 8.dp)
+                    .padding(horizontal = 8.dp, vertical = 10.dp)
             ) {
                 table.headers.forEachIndexed { cIdx, h ->
                     Text(
                         text = h,
-                        color = ink1,
-                        fontSize = 12.4.sp,
-                        fontWeight = FontWeight.Bold,
+                        color = ink2,
+                        style = SynapseTypeTokens.MetaStrong,
                         modifier = Modifier
                             .width(colWidthsDp[cIdx])
-                            .padding(horizontal = 6.dp)
+                            .padding(horizontal = 8.dp)
                     )
                 }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = borderCol)
             table.rows.forEachIndexed { rIdx, row ->
-                val stripe = if (rIdx % 2 == 1) bgSubtle.copy(alpha = 0.48f) else Color.Transparent
                 Row(
                     modifier = Modifier
-                        .background(stripe)
-                        .padding(horizontal = 8.dp, vertical = 7.dp)
+                        .padding(horizontal = 8.dp, vertical = 10.dp)
                 ) {
                     for (cIdx in 0 until colCount) {
                         val cell = row.getOrNull(cIdx).orEmpty()
                         Text(
                             text = cell,
                             color = ink1,
-                            fontSize = 12.6.sp,
-                            lineHeight = 18.sp,
+                            style = SynapseTypeTokens.Label.copy(fontFeatureSettings = "tnum"),
                             modifier = Modifier
                                 .width(colWidthsDp[cIdx])
-                                .padding(horizontal = 6.dp)
+                                .padding(horizontal = 8.dp)
                         )
                     }
+                }
+                if (rIdx < table.rows.lastIndex) {
+                    HorizontalDivider(thickness = 0.5.dp, color = borderCol)
                 }
             }
         }

@@ -56,28 +56,44 @@ jobs:
           test -s "${RUNNER_TEMP}/nexus-release.p12"
           echo "NEXUS_KEYSTORE_FILE=${RUNNER_TEMP}/nexus-release.p12" >> "${GITHUB_ENV}"
 
-      - name: Run Core Automated JUnit Tests & Assemble R8 Signed Release APK
+      - name: Run Anti-Slop Design Gate, JUnit Tests & Assemble R8 Signed Release APK
         env:
           NEXUS_KEYSTORE_PASS: ${{ secrets.NEXUS_KEYSTORE_PASS }}
           NEXUS_KEY_ALIAS: ${{ secrets.NEXUS_KEY_ALIAS }}
           NEXUS_KEY_PASS: ${{ secrets.NEXUS_KEY_PASS }}
         run: |
           set -e
-          # Enforce <600-line modular gate on split MainActivity screens
-          python3 -c '
-          import pathlib, sys
+          python3 - << 'PYEOF'
+          import pathlib, re, sys
           pkg = pathlib.Path("app/src/main/java/id/gayuh/nexus/synapse")
           targets = [
             "MainActivity.kt", "SynapseThemePalette.kt", "NexusSynapseAppRoot.kt", "NexusSynapseOverlaysHost.kt", "SynapseTurnOrchestrator.kt",
             "SynapseNavigationDrawer.kt", "SynapseWelcomeStage.kt", "SynapseChatStreamView.kt", "SynapseBottomComposer.kt",
             "SynapseModalOverlays.kt", "SynapseSettingsStudioOverlay.kt", "SynapseVaultExplorerSheet.kt"
           ]
+          screen_files = [
+            "NexusSynapseAppRoot.kt", "SynapseNavigationDrawer.kt", "SynapseWelcomeStage.kt",
+            "SynapseChatStreamView.kt", "SynapseBottomComposer.kt", "SynapseModalOverlays.kt",
+            "SynapseSettingsStudioOverlay.kt", "SynapseVaultExplorerSheet.kt"
+          ]
           for fn in targets:
-              lc = len((pkg / fn).read_text(encoding="utf-8").splitlines())
+              txt = (pkg / fn).read_text(encoding="utf-8")
+              lc = len(txt.splitlines())
               print(f"Gate check {fn}: {lc} lines")
               if lc >= 600:
                   sys.exit(f"Modular <600-line gate failed on {fn}: {lc}")
-          '
+          for fn in screen_files:
+              txt = (pkg / fn).read_text(encoding="utf-8")
+              if re.search(r"Color\(0x[0-9A-Fa-f]+\)", txt):
+                  sys.exit(f"Token purity gate failed (raw Color hex literal) in {fn}")
+              frac_sp = re.findall(r"\b\d+\.\d+\.sp\b", txt)
+              if frac_sp:
+                  sys.exit(f"Typography integer gate failed in {fn}: {frac_sp}")
+              if ".liquidGlassSurface(" in txt or ".liquidGlassBubble(" in txt or ".liquidGlassCapsule(" in txt:
+                  sys.exit(f"Liquid Glass placement gate failed (legacy content glass found) in {fn}")
+          print("All modular & Apple Liquid UI Design gates passed!")
+          PYEOF
+
           curl -fsSL https://services.gradle.org/distributions/gradle-8.10.2-bin.zip -o /tmp/gradle.zip
           unzip -q -o /tmp/gradle.zip -d /tmp/gradle-dist
           chmod +x /tmp/gradle-dist/gradle-8.10.2/bin/gradle
@@ -90,7 +106,6 @@ jobs:
           fi
           test -n "${APK_OUT}"
 
-          # Verify permanent V2/V3 cryptographic release signature (must NOT be Android Debug!)
           APKSIGNER="${ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
           CERT_INFO=$("${APKSIGNER}" verify --verbose --print-certs "${APK_OUT}")
           echo "${CERT_INFO}" | grep -E "Verified using|Signer #1 certificate DN|SHA-256 digest"
@@ -101,7 +116,7 @@ jobs:
 
           SHORT_SHA="${GITHUB_SHA::7}"
           cp "${APK_OUT}" "dist_apk/Nexus-Synapse-latest.apk"
-          cp "${APK_OUT}" "dist_apk/Nexus-Synapse-v1.3.2-${SHORT_SHA}.apk"
+          cp "${APK_OUT}" "dist_apk/Nexus-Synapse-v1.4.0-${SHORT_SHA}.apk"
           ls -lh dist_apk/
 
       - name: Cleanup Temporary Keystore File
@@ -114,7 +129,7 @@ jobs:
         run: |
           set -e
           TAG_NAME="latest"
-          VER_TAG="v1.3.2"
+          VER_TAG="v1.4.0"
           SHORT_SHA="${GITHUB_SHA::7}"
           NOTE=$(git log -1 --pretty=%B | head -n 1)
 
@@ -124,12 +139,12 @@ jobs:
           git push -f origin "${VER_TAG}"
 
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
-            gh release upload "${TAG_NAME}" "dist_apk/Nexus-Synapse-latest.apk" "dist_apk/Nexus-Synapse-v1.3.2-${SHORT_SHA}.apk" --clobber
-            gh release edit "${TAG_NAME}" --title "Nexus Synapse v1.3.2 (${SHORT_SHA})" --notes "Unduh langsung APK (R8 + Permanent Release Keystore): Nexus-Synapse-latest.apk — ${NOTE}"
+            gh release upload "${TAG_NAME}" "dist_apk/Nexus-Synapse-latest.apk" "dist_apk/Nexus-Synapse-v1.4.0-${SHORT_SHA}.apk" --clobber
+            gh release edit "${TAG_NAME}" --title "Nexus Synapse v1.4.0 (${SHORT_SHA})" --notes "Unduh langsung APK (Apple Liquid UI Design v1.4.0 + R8 + Permanent Release Keystore): Nexus-Synapse-latest.apk — ${NOTE}"
           else
             gh release create "${TAG_NAME}" \
               "dist_apk/Nexus-Synapse-latest.apk" \
-              "dist_apk/Nexus-Synapse-v1.3.2-${SHORT_SHA}.apk" \
-              --title "Nexus Synapse v1.3.2 (${SHORT_SHA})" \
-              --notes "Unduh langsung APK (R8 + Permanent Release Keystore): Nexus-Synapse-latest.apk — ${NOTE}"
+              "dist_apk/Nexus-Synapse-v1.4.0-${SHORT_SHA}.apk" \
+              --title "Nexus Synapse v1.4.0 (${SHORT_SHA})" \
+              --notes "Unduh langsung APK (Apple Liquid UI Design v1.4.0 + R8 + Permanent Release Keystore): Nexus-Synapse-latest.apk — ${NOTE}"
           fi

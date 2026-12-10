@@ -12,8 +12,8 @@ android {
         applicationId = "id.gayuh.nexus.synapse"
         minSdk = 29
         targetSdk = 35
-        versionCode = 132
-        versionName = "1.3.2"
+        versionCode = 140
+        versionName = "1.4.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

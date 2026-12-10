@@ -1,40 +1,51 @@
 package id.gayuh.nexus.synapse
 
-import android.Manifest
-import android.content.*
-import android.content.pm.PackageManager
-import android.media.AudioManager
-import android.net.Uri
-import android.os.*
+import android.content.Intent
+import android.content.SharedPreferences
 import android.speech.tts.TextToSpeech
-import android.webkit.*
-import androidx.activity.*
-import androidx.activity.compose.*
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.*
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.shape.*
-import androidx.compose.foundation.text.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.*
-import androidx.compose.ui.draw.*
-import androidx.compose.ui.graphics.*
-import androidx.compose.ui.platform.*
-import androidx.compose.ui.text.*
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.*
-import androidx.compose.ui.text.style.*
-import androidx.compose.ui.unit.*
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
-import androidx.security.crypto.*
-import kotlinx.coroutines.*
-import java.util.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import java.util.Locale
 
 @Composable
 internal fun SynapseSettingsStudioOverlay(
@@ -76,352 +87,403 @@ internal fun SynapseSettingsStudioOverlay(
     onRequestNotifPermission: () -> Unit,
     onShowToast: (String) -> Unit
 ) {
+    if (!showSettings) return
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isDaylightTheme = pal.isDaylightTheme
-    val bgApp = pal.bgApp
-    val bgSubtle = pal.bgSubtle
-    val ink1 = pal.ink1
-    val ink2 = pal.ink2
-    val accent = pal.accent
-    val emerald = pal.emerald
-    val amber = pal.amber
-    val borderCol = pal.borderCol
-            // 8. FULL-SCREEN SETTINGS & REPAIRED SHERPA-ONNX LOCAL NEURAL TTS STUDIO ($0)
-            if (showSettings) {
-                val sysVoices = remember(showSettings) { voiceEngine?.listOfflineIndonesianVoices().orEmpty() }
-                var selectedSysVoice by remember { mutableStateOf(prefs.getString("tts_sys_voice_id", "").orEmpty()) }
-                val needsOnnxRepair = voiceEngine?.onnxNeedsRepair == true
-                val isTestingAudio = speakingTurnId == "tts_test" && voiceState == "SPEAKING"
+    val sysVoices = remember(showSettings) { voiceEngine?.listOfflineIndonesianVoices().orEmpty() }
+    var selectedSysVoice by remember { mutableStateOf(prefs.getString("tts_sys_voice_id", "").orEmpty()) }
+    val needsOnnxRepair = voiceEngine?.onnxNeedsRepair == true
+    val isTestingAudio = speakingTurnId == "tts_test" && voiceState == "SPEAKING"
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(bgApp)
-                        .systemBarsPadding()
-                        .verticalScroll(rememberScrollState())
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(15.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(pal.bgApp)
+            .systemBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Setelan",
+                    color = pal.ink1,
+                    style = SynapseTypeTokens.Display
+                )
+                Text(
+                    text = "Nexus Synapse v1.4.0 · Backend v1.9.0",
+                    color = pal.ink2,
+                    style = SynapseTypeTokens.Meta
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Button(
+                modifier = Modifier.height(SynapseSpaceTokens.minTouch),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = pal.accent,
+                    contentColor = pal.onAccent
+                ),
+                onClick = {
+                    prefs.edit()
+                        .putString("base_url", baseUrl.trim())
+                        .putString("hmac_secret", secret.trim())
+                        .putBoolean("tts_prefer_onnx", preferOnnxTts)
+                        .putBoolean("tts_auto_read", autoReadChatTts)
+                        .putFloat("tts_speech_rate", ttsRate)
+                        .putFloat("tts_speech_pitch", ttsPitch)
+                        .putString("tts_sys_voice_id", selectedSysVoice)
+                        .putBoolean("proactive_push_enabled", proactivePushEnabled)
+                        .apply()
+                    voiceEngine?.preferOnnxEngine = preferOnnxTts
+                    voiceEngine?.speechRate = ttsRate
+                    voiceEngine?.speechPitch = ttsPitch
+                    if (selectedSysVoice.isNotBlank()) voiceEngine?.selectSystemVoice(selectedSysVoice)
+                    SynapseProactiveCoachWorker.scheduleAutonomousCoach(context, proactivePushEnabled)
+                    onCloseSettings()
+                    onShowToast("Konfigurasi tersimpan")
+                }
+            ) {
+                Text("Simpan", style = SynapseTypeTokens.LabelStrong)
+            }
+        }
+
+        // Section 1: Cloud Connection (Sentence case header, calmCardSurface, zero ALL-CAPS eyebrow)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .calmCardSurface(pal = pal, cornerRadius = 16.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Koneksi Cloud & Kuota",
+                color = pal.ink1,
+                style = SynapseTypeTokens.Title
+            )
+            OutlinedTextField(
+                value = baseUrl,
+                onValueChange = onBaseUrlChange,
+                label = { Text("Endpoint TriCore Nexus", style = SynapseTypeTokens.Meta) },
+                textStyle = SynapseTypeTokens.Label,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = secret,
+                onValueChange = onSecretChange,
+                label = { Text("Kunci perangkat Cloud", style = SynapseTypeTokens.Meta) },
+                textStyle = SynapseTypeTokens.Label,
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = vaultSummaryText,
+                style = SynapseTypeTokens.Label,
+                color = pal.ink2
+            )
+            OutlinedButton(
+                modifier = Modifier.height(SynapseSpaceTokens.minTouch),
+                onClick = {
+                    scope.launch {
+                        onVaultSummaryTextChange(cloud.fetchVaultSummary(baseUrl, secret))
+                        cloud.fetchProactiveCoach(baseUrl, secret, refresh = false).onSuccess { onCoachPulseChange(it) }
+                    }
+                }
+            ) {
+                Text("Uji koneksi & muat status", style = SynapseTypeTokens.LabelStrong)
+            }
+        }
+
+        // Section 2: Local Neural TTS Studio
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .calmCardSurface(pal = pal, cornerRadius = 16.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Suara Neural Lokal",
+                color = pal.ink1,
+                style = SynapseTypeTokens.Title
+            )
+            Text(
+                text = "Mesin aktif: ${voiceEngine?.activeEngineBadge() ?: "Neural Lokal"}",
+                color = pal.ink1,
+                style = SynapseTypeTokens.LabelStrong
+            )
+            Text(
+                text = onnxLiveDiagnostics,
+                color = if (onnxVerifiedReady) pal.emerald else if (needsOnnxRepair) pal.amber else pal.ink2,
+                style = SynapseTypeTokens.Label
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Prioritaskan mesin .ONNX mandiri",
+                        color = pal.ink1,
+                        style = SynapseTypeTokens.BodyMedium
+                    )
+                    Text(
+                        text = "Sherpa-ONNX Piper VITS offline dengan fallback suara sistem",
+                        color = pal.ink2,
+                        style = SynapseTypeTokens.Meta
+                    )
+                }
+                Switch(
+                    checked = preferOnnxTts,
+                    onCheckedChange = {
+                        onPreferOnnxTtsChange(it)
+                        voiceEngine?.preferOnnxEngine = it
+                    }
+                )
+            }
+
+            // Quiet borderless sub-well (never a nested card)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .calmWellSurface(pal = pal, shape = RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = when {
+                        onnxInstalled && onnxVerifiedReady -> "Paket suara .ONNX Bahasa Indonesia aktif (22.05 kHz)"
+                        onnxInstalled && needsOnnxRepair -> "Paket .ONNX perlu diperbaiki"
+                        onnxInstalled -> "Memverifikasi paket .ONNX..."
+                        else -> "Paket suara .ONNX Bahasa Indonesia (~64 MB)"
+                    },
+                    color = if (onnxInstalled && onnxVerifiedReady) pal.emerald else if (needsOnnxRepair) pal.amber else pal.ink1,
+                    style = SynapseTypeTokens.LabelStrong
+                )
+                if (onnxDownloadStatus.isNotBlank()) {
+                    Text(onnxDownloadStatus, color = pal.ink2, style = SynapseTypeTokens.Meta)
+                }
+                if (isDownloadingOnnx) {
+                    LinearProgressIndicator(
+                        progress = { (onnxDownloadPct / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Nexus Synapse v1.3.2", color = ink1, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                            Text(
-                                text = "Liquid Glass UI · Humanizer Indonesia · Local ONNX TTS · 60fps Wiki Graph · Backend v1.9.0",
-                                color = ink2,
-                                fontSize = 13.sp
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
+                    if (!onnxInstalled || needsOnnxRepair) {
                         Button(
-                            modifier = Modifier.height(46.dp),
+                            enabled = !isDownloadingOnnx,
+                            modifier = Modifier.weight(1f).height(SynapseSpaceTokens.minTouch),
                             onClick = {
-                                prefs.edit()
-                                    .putString("base_url", baseUrl.trim())
-                                    .putString("hmac_secret", secret.trim())
-                                    .putBoolean("tts_prefer_onnx", preferOnnxTts)
-                                    .putBoolean("tts_auto_read", autoReadChatTts)
-                                    .putFloat("tts_speech_rate", ttsRate)
-                                    .putFloat("tts_speech_pitch", ttsPitch)
-                                    .putString("tts_sys_voice_id", selectedSysVoice)
-                                    .putBoolean("proactive_push_enabled", proactivePushEnabled)
-                                    .apply()
-                                voiceEngine?.preferOnnxEngine = preferOnnxTts
-                                voiceEngine?.speechRate = ttsRate
-                                voiceEngine?.speechPitch = ttsPitch
-                                if (selectedSysVoice.isNotBlank()) voiceEngine?.selectSystemVoice(selectedSysVoice)
-                                SynapseProactiveCoachWorker.scheduleAutonomousCoach(context, proactivePushEnabled)
-                                onCloseSettings()
-                                onShowToast("Konfigurasi tersimpan")
-                            }
-                        ) {
-                            Text("Simpan", fontSize = 14.8.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    // Section A: Cloud & Wallet Telemetry
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 22.dp, elevation = 8.dp)
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text("KONEKSI CLOUD & TELEMETRI KUOTA", color = accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                        OutlinedTextField(
-                            value = baseUrl,
-                            onValueChange = onBaseUrlChange,
-                            label = { Text("Endpoint TriCore Nexus") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = secret,
-                            onValueChange = onSecretChange,
-                            label = { Text("DEVICE_HMAC_SECRET atau BIOLAB_SYNC_TOKEN") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(vaultSummaryText, fontSize = 13.8.sp, color = emerald, fontWeight = FontWeight.Medium)
-                        OutlinedButton(
-                            modifier = Modifier.height(46.dp),
-                            onClick = {
-                                scope.launch {
-                                    onVaultSummaryTextChange(cloud.fetchVaultSummary(baseUrl, secret))
-                                    cloud.fetchProactiveCoach(baseUrl, secret, refresh = false).onSuccess { onCoachPulseChange(it) }
-                                }
-                            }
-                        ) {
-                            Text("Uji Koneksi & Muat Status Memori", fontSize = 13.8.sp)
-                        }
-                    }
-
-                    // Section B: Repaired Dual-Engine Local Neural TTS Studio ($0 / PCM-16 Media Stream)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 22.dp, elevation = 8.dp)
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text("STUDIO TTS NEURAL LOKAL (\$0 / 0 TOKEN API)", color = emerald, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "Mesin Aktif: ${voiceEngine?.activeEngineBadge() ?: "Neural Lokal"}",
-                            color = ink1,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = onnxLiveDiagnostics,
-                            color = if (onnxVerifiedReady) emerald else if (needsOnnxRepair) amber else ink2,
-                            fontSize = 13.4.sp,
-                            lineHeight = 19.sp
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Prioritaskan Mesin Neural .ONNX Mandiri", color = ink1, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text("Sherpa-ONNX Piper VITS PCM-16 Media Stream + auto-fallback neural sistem", color = ink2, fontSize = 13.sp)
-                            }
-                            Switch(
-                                checked = preferOnnxTts,
-                                onCheckedChange = {
-                                    onPreferOnnxTtsChange(it)
-                                    voiceEngine?.preferOnnxEngine = it
-                                }
-                            )
-                        }
-
-                        // ONNX Model Pack Installer & 1-Tap Self-Repair Card
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(bgSubtle)
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(9.dp)
-                        ) {
-                            Text(
-                                text = when {
-                                    onnxInstalled && onnxVerifiedReady -> "Paket Suara Neural .ONNX Bahasa Indonesia: TERVERIFIKASI AKTIF (PCM-16 22.05 kHz)"
-                                    onnxInstalled && needsOnnxRepair -> "Paket .ONNX Lama Perlu Diperbaiki (Tautan Fonem 0-Byte Terdeteksi)"
-                                    onnxInstalled -> "Paket .ONNX Terpasang — Memuat & Memverifikasi Fonem..."
-                                    else -> "Paket Suara Neural .ONNX Bahasa Indonesia (Piper VITS id_ID · ~64 MB)"
-                                },
-                                color = if (onnxInstalled && onnxVerifiedReady) emerald else if (needsOnnxRepair) amber else ink1,
-                                fontSize = 14.2.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            if (onnxDownloadStatus.isNotBlank()) {
-                                Text(onnxDownloadStatus, color = ink2, fontSize = 13.2.sp)
-                            }
-                            if (isDownloadingOnnx) {
-                                LinearProgressIndicator(
-                                    progress = { (onnxDownloadPct / 100f).coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth()
+                                onIsDownloadingOnnxChange(true)
+                                onOnnxDownloadPctChange(1)
+                                voiceEngine?.downloadIndonesianOnnxModel(
+                                    onProgress = { pct, st ->
+                                        onOnnxDownloadPctChange(pct)
+                                        onOnnxDownloadStatusChange(st)
+                                    },
+                                    onDone = { ok, msg ->
+                                        onIsDownloadingOnnxChange(false)
+                                        onOnnxInstalledChange(ok || (voiceEngine?.isOnnxModelInstalled() == true))
+                                        onOnnxDownloadStatusChange(msg)
+                                        onShowToast(msg)
+                                    }
                                 )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                if (!onnxInstalled || needsOnnxRepair) {
-                                    Button(
-                                        enabled = !isDownloadingOnnx,
-                                        modifier = Modifier.weight(1f).height(46.dp),
-                                        onClick = {
-                                            onIsDownloadingOnnxChange(true)
-                                            onOnnxDownloadPctChange(1)
-                                            voiceEngine?.downloadIndonesianOnnxModel(
-                                                onProgress = { pct, st ->
-                                                    onOnnxDownloadPctChange(pct)
-                                                    onOnnxDownloadStatusChange(st)
-                                                },
-                                                onDone = { ok, msg ->
-                                                    onIsDownloadingOnnxChange(false)
-                                                    onOnnxInstalledChange(ok || (voiceEngine?.isOnnxModelInstalled() == true))
-                                                    onOnnxDownloadStatusChange(msg)
-                                                    onShowToast(msg)
-                                                }
-                                            )
-                                        }
-                                    ) {
-                                        Text(
-                                            text = if (needsOnnxRepair) "Perbaiki Paket .ONNX" else "Unduh .ONNX Offline",
-                                            fontSize = 13.8.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                } else {
-                                    OutlinedButton(
-                                        modifier = Modifier.weight(1f).height(46.dp),
-                                        onClick = {
-                                            voiceEngine?.deleteIndonesianOnnxModel()
-                                            onOnnxInstalledChange(false)
-                                            onOnnxDownloadStatusChange("Model .onnx dihapus; aktif memakai suara neural offline sistem.")
-                                        }
-                                    ) {
-                                        Text("Hapus .ONNX", fontSize = 13.5.sp)
-                                    }
-                                }
-
-                                Button(
-                                    modifier = Modifier.weight(1f).height(46.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isTestingAudio) Color(0xFFE11D48) else emerald
-                                    ),
-                                    onClick = {
-                                        if (isTestingAudio) {
-                                            voiceEngine?.stopAll()
-                                        } else {
-                                            voiceEngine?.speechRate = ttsRate
-                                            voiceEngine?.speechPitch = ttsPitch
-                                            voiceEngine?.speakFullTurn(
-                                                "tts_test",
-                                                "Halo Gayuh, suara neural lokal Nexus Synapse sekarang berjalan jernih melalui jalur media PCM enam belas bit tanpa memakan token cloud.",
-                                                false
-                                            )
-                                        }
-                                    }
-                                ) {
-                                    Text(
-                                        text = if (isTestingAudio) "Hentikan Uji" else "Uji Suara Lokal",
-                                        fontSize = 13.8.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
-                                    )
-                                }
-                            }
-                        }
-
-                        Text("Kecepatan Bicara: ${"%.2f".format(Locale.US, ttsRate)}x", color = ink1, fontSize = 14.2.sp, fontWeight = FontWeight.Medium)
-                        Slider(
-                            value = ttsRate,
-                            onValueChange = { onTtsRateChange(it); voiceEngine?.speechRate = it },
-                            valueRange = 0.85f..1.35f
-                        )
-
-                        Text("Nada Suara (Pitch Sistem): ${"%.2f".format(Locale.US, ttsPitch)}x", color = ink1, fontSize = 14.2.sp, fontWeight = FontWeight.Medium)
-                        Slider(
-                            value = ttsPitch,
-                            onValueChange = { onTtsPitchChange(it); voiceEngine?.speechPitch = it },
-                            valueRange = 0.85f..1.15f
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Bacakan Jawaban Teks Otomatis", color = ink1, fontSize = 15.sp)
-                            Switch(checked = autoReadChatTts, onCheckedChange = onAutoReadChatTtsChange)
+                            Text(
+                                text = if (needsOnnxRepair) "Perbaiki .ONNX" else "Unduh .ONNX",
+                                style = SynapseTypeTokens.LabelStrong
+                            )
                         }
-
-                        if (sysVoices.isNotEmpty()) {
-                            Text("Karakter Suara Neural Sistem (${sysVoices.size} tersedia):", color = ink2, fontSize = 13.4.sp)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(sysVoices.take(8)) { sv ->
-                                    val sel = sv.id == selectedSysVoice
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(if (sel) accent.copy(alpha = 0.18f) else bgSubtle)
-                                            .border(1.dp, if (sel) accent else borderCol, CircleShape)
-                                            .clickable {
-                                                selectedSysVoice = sv.id
-                                                voiceEngine?.selectSystemVoice(sv.id)
-                                            }
-                                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                                    ) {
-                                        Text(sv.label, color = if (sel) accent else ink1, fontSize = 13.sp)
-                                    }
-                                }
-                            }
-                        }
-
+                    } else {
                         OutlinedButton(
-                            modifier = Modifier.height(46.dp),
+                            modifier = Modifier.weight(1f).height(SynapseSpaceTokens.minTouch),
                             onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
-                                }.onFailure { onShowToast("Menu suara sistem tidak tersedia di perangkat ini") }
+                                voiceEngine?.deleteIndonesianOnnxModel()
+                                onOnnxInstalledChange(false)
+                                onOnnxDownloadStatusChange("Model .onnx dihapus; aktif memakai suara offline sistem.")
                             }
                         ) {
-                            Text("Buka Paket Suara Offline Sistem Android", fontSize = 13.5.sp)
+                            Text("Hapus .ONNX", style = SynapseTypeTokens.Label)
                         }
                     }
 
-                    // Section C: Autonomous Morning Focus & Unfit Trend Push Notifications
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 22.dp, elevation = 8.dp)
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Button(
+                        modifier = Modifier.weight(1f).height(SynapseSpaceTokens.minTouch),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isTestingAudio) pal.danger else pal.accent,
+                            contentColor = pal.onAccent
+                        ),
+                        onClick = {
+                            if (isTestingAudio) {
+                                voiceEngine?.stopAll()
+                            } else {
+                                voiceEngine?.speechRate = ttsRate
+                                voiceEngine?.speechPitch = ttsPitch
+                                voiceEngine?.speakFullTurn(
+                                    "tts_test",
+                                    "Halo Gayuh, suara neural lokal Nexus Synapse berjalan jernih tanpa memakai kuota cloud.",
+                                    false
+                                )
+                            }
+                        }
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SynapseVectorIcon(SynapseGlyph.BELL, amber, size = 16.dp)
-                            Text("NOTIFIKASI OTONOM FOKUS PAGI & TREN FISIOLOGI", color = amber, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Push Notification Fokus Kerja Otonom", color = ink1, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text("Rekomendasi jendela fokus 08:00 WIB & peringatan saat ada tren kurang fit", color = ink2, fontSize = 13.sp)
-                            }
-                            Switch(
-                                checked = proactivePushEnabled,
-                                onCheckedChange = {
-                                    onProactivePushEnabledChange(it)
-                                    if (it) onRequestNotifPermission()
-                                    SynapseProactiveCoachWorker.scheduleAutonomousCoach(context, it)
+                        Text(
+                            text = if (isTestingAudio) "Hentikan" else "Uji suara",
+                            style = SynapseTypeTokens.LabelStrong
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Kecepatan bicara", color = pal.ink1, style = SynapseTypeTokens.Label)
+                Text("${"%.2f".format(Locale.US, ttsRate)}x", color = pal.ink2, style = SynapseTypeTokens.MetaStrong)
+            }
+            Slider(
+                value = ttsRate,
+                onValueChange = { onTtsRateChange(it); voiceEngine?.speechRate = it },
+                valueRange = 0.85f..1.35f
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Nada suara sistem", color = pal.ink1, style = SynapseTypeTokens.Label)
+                Text("${"%.2f".format(Locale.US, ttsPitch)}x", color = pal.ink2, style = SynapseTypeTokens.MetaStrong)
+            }
+            Slider(
+                value = ttsPitch,
+                onValueChange = { onTtsPitchChange(it); voiceEngine?.speechPitch = it },
+                valueRange = 0.85f..1.15f
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Bacakan jawaban otomatis", color = pal.ink1, style = SynapseTypeTokens.BodyMedium)
+                Switch(checked = autoReadChatTts, onCheckedChange = onAutoReadChatTtsChange)
+            }
+
+            if (sysVoices.isNotEmpty()) {
+                Text(
+                    text = "Suara offline sistem (${sysVoices.size})",
+                    color = pal.ink2,
+                    style = SynapseTypeTokens.MetaStrong
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(sysVoices.take(8)) { sv ->
+                        val sel = sv.id == selectedSysVoice
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .clip(CircleShape)
+                                .background(if (sel) pal.accent.copy(alpha = 0.14f) else pal.bgSubtle)
+                                .border(1.dp, if (sel) pal.accent else pal.borderCol, CircleShape)
+                                .clickable {
+                                    selectedSysVoice = sv.id
+                                    voiceEngine?.selectSystemVoice(sv.id)
                                 }
-                            )
-                        }
-                        OutlinedButton(
-                            modifier = Modifier.height(46.dp),
-                            onClick = {
-                                onRequestNotifPermission()
-                                prefs.edit().putString("base_url", baseUrl.trim()).putString("hmac_secret", secret.trim()).apply()
-                                SynapseProactiveCoachWorker.triggerImmediateCoachTest(context)
-                                onShowToast("Mengirim uji notifikasi fokus otonom...")
-                            }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text("Kirim Uji Push Notification Fokus Sekarang", fontSize = 13.8.sp)
+                            Text(
+                                text = sv.label,
+                                color = if (sel) pal.accent else pal.ink1,
+                                style = if (sel) SynapseTypeTokens.MetaStrong else SynapseTypeTokens.Meta
+                            )
                         }
                     }
                 }
             }
+
+            OutlinedButton(
+                modifier = Modifier.height(SynapseSpaceTokens.minTouch),
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
+                    }.onFailure { onShowToast("Menu suara sistem tidak tersedia di perangkat ini") }
+                }
+            ) {
+                Text("Kelola suara offline sistem", style = SynapseTypeTokens.Label)
+            }
+        }
+
+        // Section 3: Autonomous Daily Focus Notifications
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .calmCardSurface(pal = pal, cornerRadius = 16.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SynapseVectorIcon(glyph = SynapseGlyph.BELL, tint = pal.ink2, size = 18.dp)
+                Text(
+                    text = "Notifikasi Fokus Harian",
+                    color = pal.ink1,
+                    style = SynapseTypeTokens.Title
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Ringkasan fokus pagi otonom",
+                        color = pal.ink1,
+                        style = SynapseTypeTokens.BodyMedium
+                    )
+                    Text(
+                        text = "Saran ritme 08:00 WIB dan pengingat pemulihan saat kelelahan naik",
+                        color = pal.ink2,
+                        style = SynapseTypeTokens.Meta
+                    )
+                }
+                Switch(
+                    checked = proactivePushEnabled,
+                    onCheckedChange = {
+                        onProactivePushEnabledChange(it)
+                        if (it) onRequestNotifPermission()
+                        SynapseProactiveCoachWorker.scheduleAutonomousCoach(context, it)
+                    }
+                )
+            }
+            OutlinedButton(
+                modifier = Modifier.height(SynapseSpaceTokens.minTouch),
+                onClick = {
+                    onRequestNotifPermission()
+                    prefs.edit().putString("base_url", baseUrl.trim()).putString("hmac_secret", secret.trim()).apply()
+                    SynapseProactiveCoachWorker.triggerImmediateCoachTest(context)
+                    onShowToast("Mengirim uji notifikasi fokus...")
+                }
+            ) {
+                Text("Kirim uji notifikasi sekarang", style = SynapseTypeTokens.Label)
+            }
+        }
+    }
 }

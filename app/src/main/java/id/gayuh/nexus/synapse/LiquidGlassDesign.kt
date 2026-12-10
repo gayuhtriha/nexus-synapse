@@ -1,222 +1,176 @@
 package id.gayuh.nexus.synapse
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.fillMaxSize
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.Shader
+import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-// Ambient refractive caustic backdrop so translucent Liquid Glass cards pick up subtle depth & color
-@Composable
-fun LiquidGlassAmbientBackdrop(
-    isDaylightTheme: Boolean,
-    modifier: Modifier = Modifier
+/**
+ * Real GPU source-backed optical backdrop state (Compose 1.7 GraphicsLayer + RenderEffect blur).
+ * Records only the scrolling viewport layer so floating navigation and composer bars blur live
+ * content beneath them at 60-120fps without fake painted gradients or stacked content glass.
+ */
+@Stable
+class SynapseOpticalBackdropState internal constructor(
+    internal val contentLayer: GraphicsLayer
 ) {
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        if (isDaylightTheme) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0x2438BDF8), Color.Transparent),
-                    center = Offset(w * 0.16f, h * 0.24f),
-                    radius = w * 0.72f
-                ),
-                radius = w * 0.72f,
-                center = Offset(w * 0.16f, h * 0.24f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0x1E818CF8), Color.Transparent),
-                    center = Offset(w * 0.86f, h * 0.54f),
-                    radius = w * 0.68f
-                ),
-                radius = w * 0.68f,
-                center = Offset(w * 0.86f, h * 0.54f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0x1834D399), Color.Transparent),
-                    center = Offset(w * 0.28f, h * 0.84f),
-                    radius = w * 0.64f
-                ),
-                radius = w * 0.64f,
-                center = Offset(w * 0.28f, h * 0.84f)
-            )
-        } else {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0x221D4ED8), Color.Transparent),
-                    center = Offset(w * 0.15f, h * 0.26f),
-                    radius = w * 0.76f
-                ),
-                radius = w * 0.76f,
-                center = Offset(w * 0.15f, h * 0.26f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0x1A38BDF8), Color.Transparent),
-                    center = Offset(w * 0.88f, h * 0.56f),
-                    radius = w * 0.70f
-                ),
-                radius = w * 0.70f,
-                center = Offset(w * 0.88f, h * 0.56f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0x168B5CF6), Color.Transparent),
-                    center = Offset(w * 0.30f, h * 0.86f),
-                    radius = w * 0.66f
-                ),
-                radius = w * 0.66f,
-                center = Offset(w * 0.30f, h * 0.86f)
-            )
-        }
-    }
+    internal var sourceRootOffset by mutableStateOf(Offset.Zero)
+    internal var hasRecordedContent by mutableStateOf(false)
 }
 
-fun Modifier.liquidGlassSurface(
-    isDaylight: Boolean,
-    cornerRadius: Dp = 24.dp,
-    tint: Color = Color.Unspecified,
-    elevation: Dp = 8.dp
+@Composable
+fun rememberSynapseOpticalBackdropState(): SynapseOpticalBackdropState {
+    val layer = rememberGraphicsLayer()
+    return remember(layer) { SynapseOpticalBackdropState(layer) }
+}
+
+fun Modifier.opticalBackdropSource(state: SynapseOpticalBackdropState): Modifier = this
+    .onGloballyPositioned { coords ->
+        state.sourceRootOffset = coords.positionInRoot()
+    }
+    .drawWithContent {
+        state.contentLayer.record {
+            this@drawWithContent.drawContent()
+        }
+        state.hasRecordedContent = true
+        drawLayer(state.contentLayer)
+    }
+
+/**
+ * Apple HIG True Optical Liquid Glass: strictly reserved for floating functional chrome
+ * (sticky top header, floating bottom composer capsule, transient attachment popover).
+ */
+fun Modifier.floatingOpticalGlass(
+    backdrop: SynapseOpticalBackdropState?,
+    pal: SynapseSurfacePalette,
+    shape: Shape = CircleShape,
+    blurRadius: Dp = 24.dp
+): Modifier = composed {
+    val density = LocalDensity.current
+    var barRootOffset by remember { mutableStateOf(Offset.Zero) }
+    val blurPx = with(density) { blurRadius.toPx().coerceAtLeast(1f) }
+    val composeBlurEffect = remember(blurPx) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            AndroidRenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP).asComposeRenderEffect()
+        } else {
+            null
+        }
+    }
+
+    val fallbackFill = remember(pal) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            pal.bgGlass
+        } else {
+            pal.bgCard.copy(alpha = 0.94f)
+        }
+    }
+
+    val blurSamplingModifier = if (backdrop != null && composeBlurEffect != null) {
+        Modifier
+            .onGloballyPositioned { coords ->
+                barRootOffset = coords.positionInRoot()
+            }
+            .graphicsLayer {
+                clip = true
+                this.shape = shape
+                renderEffect = composeBlurEffect
+            }
+            .drawWithContent {
+                drawRect(pal.bgApp)
+                if (backdrop.hasRecordedContent) {
+                    val dx = backdrop.sourceRootOffset.x - barRootOffset.x
+                    val dy = backdrop.sourceRootOffset.y - barRootOffset.y
+                    translate(left = dx, top = dy) {
+                        drawLayer(backdrop.contentLayer)
+                    }
+                }
+                drawContent()
+            }
+    } else {
+        Modifier
+    }
+
+    this
+        .clip(shape)
+        .then(blurSamplingModifier)
+        .background(fallbackFill, shape)
+        .border(width = 0.5.dp, color = pal.glassEdge, shape = shape)
+}
+
+/**
+ * Surface Ladder Step 4 (Card): Solid calm elevated surface with a 1.dp hairline border ONLY
+ * (never border + drop shadow together, and never fake painted glass on content).
+ */
+fun Modifier.calmCardSurface(
+    pal: SynapseSurfacePalette,
+    cornerRadius: Dp = 16.dp
 ): Modifier {
     val shape = RoundedCornerShape(cornerRadius)
-    return this.liquidGlassStyledShape(
-        isDaylight = isDaylight,
-        shape = shape,
-        cornerRadius = cornerRadius,
-        tint = tint,
-        elevation = elevation
-    )
+    return this
+        .clip(shape)
+        .background(pal.bgCard, shape)
+        .border(1.dp, pal.borderCol, shape)
+}
+
+/**
+ * Surface Ladder Step 3 (Tinted Well): Quiet borderless background well for user chat prompts,
+ * search inputs, code containers, and grouped controls.
+ */
+fun Modifier.calmWellSurface(
+    pal: SynapseSurfacePalette,
+    shape: Shape = RoundedCornerShape(16.dp)
+): Modifier = this
+    .clip(shape)
+    .background(pal.bgSubtle, shape)
+
+// Compatibility aliases for non-screen auxiliary canvas widgets (e.g. KnowledgeConstellation graph controls)
+fun Modifier.liquidGlassSurface(
+    isDaylight: Boolean,
+    cornerRadius: Dp = 16.dp,
+    tint: Color = Color.Unspecified,
+    elevation: Dp = 0.dp
+): Modifier {
+    val pal = buildSynapseSurfacePalette(isDaylight)
+    return calmCardSurface(pal, cornerRadius)
 }
 
 fun Modifier.liquidGlassCapsule(
     isDaylight: Boolean,
     tint: Color = Color.Unspecified,
-    elevation: Dp = 6.dp
+    elevation: Dp = 0.dp
 ): Modifier {
-    return this.liquidGlassStyledShape(
-        isDaylight = isDaylight,
-        shape = CircleShape,
-        cornerRadius = 50.dp,
-        tint = tint,
-        elevation = elevation
-    )
-}
-
-fun Modifier.liquidGlassBubble(
-    isDaylight: Boolean,
-    shape: Shape,
-    tint: Color = Color.Unspecified,
-    elevation: Dp = 6.dp
-): Modifier {
-    return this.liquidGlassStyledShape(
-        isDaylight = isDaylight,
-        shape = shape,
-        cornerRadius = 24.dp,
-        tint = tint,
-        elevation = elevation
-    )
-}
-
-private fun Modifier.liquidGlassStyledShape(
-    isDaylight: Boolean,
-    shape: Shape,
-    cornerRadius: Dp,
-    tint: Color,
-    elevation: Dp
-): Modifier {
-    val hasTint = tint != Color.Unspecified
-    val shadowMod = if (elevation > 0.dp) {
-        Modifier.shadow(
-            elevation = elevation,
-            shape = shape,
-            ambientColor = if (isDaylight) Color(0x160F172A) else Color(0x40000000),
-            spotColor = if (isDaylight) Color(0x1C1E3A8A) else Color(0x48020617)
-        )
-    } else {
-        Modifier
-    }
-
+    val pal = buildSynapseSurfacePalette(isDaylight)
     return this
-        .then(shadowMod)
-        .clip(shape)
-        .drawWithCache {
-            val crPx = cornerRadius.toPx().coerceAtMost(minOf(size.width, size.height) * 0.5f)
-            val strokePx = 1.15.dp.toPx()
-
-            val baseTop = if (isDaylight) Color(0xECFFFFFF) else Color(0xDF1A2438)
-            val baseMid = if (isDaylight) Color(0xD6F5F9FF) else Color(0xCC12192B)
-            val baseBot = if (isDaylight) Color(0xC9E9F0FC) else Color(0xC20D1322)
-
-            val fillTop = if (hasTint) lerp(baseTop, tint.copy(alpha = baseTop.alpha), if (isDaylight) 0.14f else 0.20f) else baseTop
-            val fillMid = if (hasTint) lerp(baseMid, tint.copy(alpha = baseMid.alpha), if (isDaylight) 0.08f else 0.13f) else baseMid
-            val fillBot = if (hasTint) lerp(baseBot, tint.copy(alpha = baseBot.alpha), if (isDaylight) 0.11f else 0.16f) else baseBot
-
-            val bodyBrush = Brush.linearGradient(
-                colors = listOf(fillTop, fillMid, fillBot),
-                start = Offset(0f, 0f),
-                end = Offset(size.width, size.height)
-            )
-
-            val sheenHeight = (size.height * 0.38f).coerceAtLeast(12f)
-            val topMeniscusBrush = Brush.verticalGradient(
-                colors = listOf(
-                    if (isDaylight) Color(0x80FFFFFF) else Color(0x24FFFFFF),
-                    Color.Transparent
-                ),
-                startY = 0f,
-                endY = sheenHeight
-            )
-
-            val rimTopLeft = when {
-                hasTint && isDaylight -> lerp(Color(0xF5FFFFFF), tint.copy(alpha = 0.72f), 0.35f)
-                hasTint -> lerp(Color(0x78FFFFFF), tint.copy(alpha = 0.78f), 0.48f)
-                isDaylight -> Color(0xF5FFFFFF)
-                else -> Color(0x5CFFFFFF)
-            }
-            val rimCenter = if (isDaylight) Color(0x1E0F172A) else Color(0x1894A3B8)
-            val rimBotRight = when {
-                hasTint -> tint.copy(alpha = if (isDaylight) 0.34f else 0.42f)
-                isDaylight -> Color(0x3338BDF8)
-                else -> Color(0x3638BDF8)
-            }
-            val fresnelBorderBrush = Brush.linearGradient(
-                colors = listOf(rimTopLeft, rimCenter, rimBotRight),
-                start = Offset(0f, 0f),
-                end = Offset(size.width, size.height)
-            )
-
-            onDrawBehind {
-                drawRect(brush = bodyBrush)
-                drawRect(brush = topMeniscusBrush, size = Size(size.width, sheenHeight))
-                drawRoundRect(
-                    brush = fresnelBorderBrush,
-                    topLeft = Offset(strokePx * 0.5f, strokePx * 0.5f),
-                    size = Size(
-                        (size.width - strokePx).coerceAtLeast(1f),
-                        (size.height - strokePx).coerceAtLeast(1f)
-                    ),
-                    cornerRadius = CornerRadius(crPx, crPx),
-                    style = Stroke(width = strokePx)
-                )
-            }
-        }
+        .clip(CircleShape)
+        .background(pal.bgSubtle, CircleShape)
+        .border(1.dp, pal.borderCol, CircleShape)
 }
 
 object SynapseUiTextFormatter {

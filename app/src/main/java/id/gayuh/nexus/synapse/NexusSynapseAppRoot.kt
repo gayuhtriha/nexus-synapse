@@ -1,40 +1,29 @@
 package id.gayuh.nexus.synapse
 
-import android.Manifest
-import android.content.*
-import android.content.pm.PackageManager
-import android.media.AudioManager
+import android.content.SharedPreferences
 import android.net.Uri
-import android.os.*
-import android.speech.tts.TextToSpeech
-import android.webkit.*
-import androidx.activity.*
-import androidx.activity.compose.*
+import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.shape.*
-import androidx.compose.foundation.text.*
-import androidx.compose.material3.*
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.*
-import androidx.compose.ui.draw.*
-import androidx.compose.ui.graphics.*
-import androidx.compose.ui.platform.*
-import androidx.compose.ui.text.*
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.*
-import androidx.compose.ui.text.style.*
-import androidx.compose.ui.unit.*
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
-import androidx.security.crypto.*
-import kotlinx.coroutines.*
-import java.util.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.UUID
 
 @Composable
 fun NexusSynapseLiquidPearlApp(
@@ -56,7 +45,6 @@ fun NexusSynapseLiquidPearlApp(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
 
     var isDaylightTheme by rememberSaveable { mutableStateOf(prefs.getBoolean("daylight_pearl_v12", false)) }
     var baseUrl by rememberSaveable { mutableStateOf(prefs.getString("base_url", "https://tricore-nexus.pages.dev") ?: "https://tricore-nexus.pages.dev") }
@@ -85,10 +73,9 @@ fun NexusSynapseLiquidPearlApp(
     var showMemoryExplorer by rememberSaveable { mutableStateOf(false) }
     var vaultInitialTab by rememberSaveable { mutableIntStateOf(0) }
     var showLiveOverlay by rememberSaveable { mutableStateOf(false) }
-    var expandFocusCoachCard by rememberSaveable { mutableStateOf(true) }
+    var expandFocusCoachCard by rememberSaveable { mutableStateOf(false) }
     var modifyMenuTurnId by remember { mutableStateOf<String?>(null) }
     var canvasPreview by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var forceExpandCanopy by rememberSaveable { mutableStateOf(false) }
 
     var pinDialogDraft by remember { mutableStateOf<Pair<String, String>?>(null) }
     var vaultSnapshot by remember { mutableStateOf<VaultSnapshot?>(null) }
@@ -105,7 +92,7 @@ fun NexusSynapseLiquidPearlApp(
     var isCopyingAttachment by remember { mutableStateOf(false) }
     var uploadJob by remember { mutableStateOf<Job?>(null) }
     var pendingAttachment by remember { mutableStateOf<SynapseAttachment?>(null) }
-    var vaultSummaryText by remember { mutableStateOf("Ketuk Muat Status untuk melihat sisa kuota & memori vektor 3-lapis.") }
+    var vaultSummaryText by remember { mutableStateOf("Ketuk Muat Status untuk memeriksa kuota dan memori vektor.") }
     var toastMsg by remember { mutableStateOf("") }
 
     var threads by remember { mutableStateOf(listOf(SynapseChatThread("th_init", "Percakapan Baru", false, emptyList()))) }
@@ -119,20 +106,18 @@ fun NexusSynapseLiquidPearlApp(
     val activeThread = threads.firstOrNull { it.id == activeThreadId } ?: threads.first()
     val listState = rememberLazyListState()
     val liveComposerLinks = remember(input) { SynapseClientLinkPrefetcher.detectUrlsInText(input) }
+    val opticalBackdrop = rememberSynapseOpticalBackdropState()
 
     val isLightStatusBar = isDaylightTheme && !showLiveOverlay
     SideEffect { onSyncStatusBarLight(isLightStatusBar) }
 
     val pal = remember(isDaylightTheme) { buildSynapseSurfacePalette(isDaylightTheme) }
-    val bgApp = pal.bgApp
     val models = SYNAPSE_MODELS_CATALOG
     val gems = SYNAPSE_GEMS_CATALOG
+
     fun showToast(msg: String) {
         toastMsg = msg
-        scope.launch {
-            delay(3800L)
-            if (toastMsg == msg) toastMsg = ""
-        }
+        scope.launch { delay(3600L); if (toastMsg == msg) toastMsg = "" }
     }
 
     fun persistThreadsAsync(onlyId: String? = null) {
@@ -150,14 +135,17 @@ fun NexusSynapseLiquidPearlApp(
 
     fun refreshVaultExplorer() {
         if (secret.isBlank()) { showSettings = true; return }
-        refreshVaultAndGraphCoroutine(scope, cloud, baseUrl, secret, { isLoadingVault = it }, { snap -> vaultSnapshot = snap; vaultSummaryText = snap.summaryLine; snap.proactiveCoach?.let { coachPulse = it } }, { wikiGraphPayload = it }, { showToast(it) })
+        refreshVaultAndGraphCoroutine(
+            scope, cloud, baseUrl, secret, { isLoadingVault = it },
+            { snap -> vaultSnapshot = snap; vaultSummaryText = snap.summaryLine; snap.proactiveCoach?.let { coachPulse = it } },
+            { wikiGraphPayload = it }, { showToast(it) }
+        )
     }
+
     LaunchedEffect(Unit) {
         val loaded = SynapseThreadStore.loadThreadsAsync(context, prefs)
         threads = loaded
-        if (loaded.none { it.id == activeThreadId }) {
-            activeThreadId = loaded.first().id
-        }
+        if (loaded.none { it.id == activeThreadId }) activeThreadId = loaded.first().id
         threadsLoaded = true
     }
 
@@ -169,17 +157,11 @@ fun NexusSynapseLiquidPearlApp(
     }
 
     LaunchedEffect(undoDeadlineElapsedMs) {
-        if (undoDeadlineElapsedMs <= 0L) {
-            undoRemainingDecisec = 0
-            return@LaunchedEffect
-        }
+        if (undoDeadlineElapsedMs <= 0L) { undoRemainingDecisec = 0; return@LaunchedEffect }
         while (true) {
             val leftMs = undoDeadlineElapsedMs - SystemClock.elapsedRealtime()
             if (leftMs <= 0L) {
-                undoRemainingDecisec = 0
-                undoDeadlineElapsedMs = 0L
-                stashedDeletedThread = null
-                break
+                undoRemainingDecisec = 0; undoDeadlineElapsedMs = 0L; stashedDeletedThread = null; break
             }
             undoRemainingDecisec = ((leftMs + 99L) / 100L).toInt()
             delay(100L)
@@ -188,7 +170,10 @@ fun NexusSynapseLiquidPearlApp(
 
     fun startAttachmentUpload(uri: Uri) {
         uploadJob?.cancel()
-        uploadJob = uploadAttachmentToR2Coroutine(scope, cloud, uri, baseUrl, secret, { isCopyingAttachment = it }, { pendingAttachment = it }, { uploadJob = null }, { showToast(it) })
+        uploadJob = uploadAttachmentToR2Coroutine(
+            scope, cloud, uri, baseUrl, secret, { isCopyingAttachment = it },
+            { pendingAttachment = it }, { uploadJob = null }, { showToast(it) }
+        )
     }
 
     fun submitPrompt(
@@ -200,11 +185,7 @@ fun NexusSynapseLiquidPearlApp(
     ) {
         val q = rawQ.trim()
         if (q.isEmpty() || isSending || isCopyingAttachment) return
-        if (secret.isBlank()) {
-            showSettings = true
-            showToast("Masukkan kunci Cloud sekali saja.")
-            return
-        }
+        if (secret.isBlank()) { showSettings = true; showToast("Masukkan kunci Cloud sekali saja."); return }
         voiceEngine?.stopAll()
 
         val useModel = SynapseCloudClient.sanitizeClientModelId(overrideModel ?: selectedModel)
@@ -215,19 +196,11 @@ fun NexusSynapseLiquidPearlApp(
 
         val curTh = threads.firstOrNull { it.id == activeThreadId } ?: threads.first()
         val priorPairs = curTh.turns.map { it.isUser to it.text }
-        val uTurn = SynapseTurn(
-            id = "u_" + UUID.randomUUID().toString(),
-            isUser = true,
-            text = if (att != null) "Lampiran: ${att.displayName}\n$q" else q
-        )
+        val uTurn = SynapseTurn("u_" + UUID.randomUUID().toString(), true, if (att != null) "Lampiran: ${att.displayName}\n$q" else q)
         val aId = "a_" + UUID.randomUUID().toString()
-        val initialStatus = if (detectedInQ.isNotEmpty()) {
-            "Membaca ${detectedInQ.first().label} & menyusun jawaban..."
-        } else {
-            SynapseCloudClient.friendlyModel(useModel) + " · Menyusun..."
-        }
+        val initialStatus = if (detectedInQ.isNotEmpty()) "Membaca ${detectedInQ.first().label}..." else SynapseCloudClient.friendlyModel(useModel) + " · Menyusun..."
         val aTurn = SynapseTurn(aId, false, "", initialStatus)
-        val nextTitle = if (curTh.turns.isEmpty()) q.replace(Regex("https?://\\S+"), "Analisis Link").trim().take(44).ifBlank { "Analisis Link" } else curTh.title
+        val nextTitle = if (curTh.turns.isEmpty()) q.replace(Regex("https?://\\S+"), "Analisis Tautan").trim().take(44).ifBlank { "Analisis Tautan" } else curTh.title
         val nextTurns = if (skipUserBubble) curTh.turns + aTurn else curTh.turns + uTurn + aTurn
 
         threads = threads.map { if (it.id == curTh.id) it.copy(title = nextTitle, turns = nextTurns) else it }
@@ -236,25 +209,11 @@ fun NexusSynapseLiquidPearlApp(
         val shouldSpeakLive = showLiveOverlay || modality == "voice" || autoReadChatTts
 
         executeSynapseTurnCoroutine(
-            scope = scope,
-            cloud = cloud,
-            voiceEngine = voiceEngine,
-            baseUrl = baseUrl,
-            secret = secret,
-            rawCleanedQuestion = q,
-            enrichedQuestion = enrichedQ,
-            useModel = useModel,
-            gemSystemHint = gems[selectedGemIdx].second,
-            priorPairs = priorPairs,
-            incognito = incognito,
-            requestPdfR2 = requestPdfR2,
-            attachmentR2Key = att?.r2Key,
-            modality = modality,
-            sttAlternatives = sttAlternatives,
-            detectedInQ = detectedInQ,
-            targetThreadId = curTh.id,
-            assistantTurnId = aId,
-            shouldSpeakLive = shouldSpeakLive,
+            scope = scope, cloud = cloud, voiceEngine = voiceEngine, baseUrl = baseUrl, secret = secret,
+            rawCleanedQuestion = q, enrichedQuestion = enrichedQ, useModel = useModel, gemSystemHint = gems[selectedGemIdx].second,
+            priorPairs = priorPairs, incognito = incognito, requestPdfR2 = requestPdfR2, attachmentR2Key = att?.r2Key,
+            modality = modality, sttAlternatives = sttAlternatives, detectedInQ = detectedInQ,
+            targetThreadId = curTh.id, assistantTurnId = aId, shouldSpeakLive = shouldSpeakLive,
             isLiveVoiceMode = showLiveOverlay || modality == "voice",
             onSetReadingExternalLinks = { isReadingExternalLinks = it },
             onStreamPartialText = { partialClean ->
@@ -265,21 +224,13 @@ fun NexusSynapseLiquidPearlApp(
             onFinalizeTurn = { res, finalLinksJson ->
                 threads = threads.map { th ->
                     if (th.id == curTh.id) {
-                        th.copy(
-                            turns = th.turns.map { m ->
-                                if (m.id == aId) {
-                                    m.copy(
-                                        text = res.answer,
-                                        meta = res.meta,
-                                        memoryBadge = res.memoryBadge,
-                                        visualBlocksJson = res.visualBlocksJson,
-                                        artifactsJson = res.artifactsJson,
-                                        androidActionsJson = res.androidActionsJson,
-                                        detectedLinksJson = finalLinksJson
-                                    )
-                                } else m
-                            }
-                        )
+                        th.copy(turns = th.turns.map { m ->
+                            if (m.id == aId) m.copy(
+                                text = res.answer, meta = res.meta, memoryBadge = res.memoryBadge,
+                                visualBlocksJson = res.visualBlocksJson, artifactsJson = res.artifactsJson,
+                                androidActionsJson = res.androidActionsJson, detectedLinksJson = finalLinksJson
+                            ) else m
+                        })
                     } else th
                 }
                 persistThreadsAsync(curTh.id)
@@ -295,20 +246,13 @@ fun NexusSynapseLiquidPearlApp(
         if (p.startLive) showLiveOverlay = true
         if (p.uri != null) startAttachmentUpload(p.uri)
         if (p.text.isNotBlank()) {
-            if (p.autoSubmit && secret.isNotBlank()) {
-                submitPrompt(p.text)
-            } else {
-                input = p.text
-            }
+            if (p.autoSubmit && secret.isNotBlank()) submitPrompt(p.text) else input = p.text
         }
         onConsumeIncomingPayload()
     }
 
     val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            showPlusSheet = false
-            startAttachmentUpload(uri)
-        }
+        if (uri != null) { showPlusSheet = false; startAttachmentUpload(uri) }
     }
 
     SideEffect {
@@ -323,75 +267,49 @@ fun NexusSynapseLiquidPearlApp(
     }
 
     LaunchedEffect(activeThread.turns.size, threadsLoaded) {
-        if (threadsLoaded && activeThread.turns.isNotEmpty()) {
-            listState.animateScrollToItem(activeThread.turns.lastIndex)
-        }
+        if (threadsLoaded && activeThread.turns.isNotEmpty()) listState.scrollToItem(activeThread.turns.lastIndex)
     }
 
     fun downloadAndOpenR2Artifact(art: SynapseR2Artifact) {
         downloadAndOpenR2VaultFileCoroutine(context, scope, cloud, baseUrl, secret, art) { showToast(it) }
     }
+
     val allowDrawerSwipe = !showLiveOverlay && !showMemoryExplorer && !showSettings && canvasPreview == null
+    val statusTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = allowDrawerSwipe,
         drawerContent = {
             SynapseNavigationDrawerSheet(
-                pal = pal,
-                searchQuery = searchQuery,
-                onSearchQueryChange = { searchQuery = it },
-                showGemsInDrawer = showGemsInDrawer,
-                onToggleGemsInDrawer = { showGemsInDrawer = !showGemsInDrawer },
-                selectedGemIdx = selectedGemIdx,
-                onSelectGem = { idx ->
-                    selectedGemIdx = idx
-                    scope.launch { drawerState.close() }
-                },
-                gems = gems,
-                wikiNodeCount = wikiGraphPayload?.totalNodes ?: 0,
-                threads = threads,
-                activeThreadId = activeThread.id,
-                stashedDeletedThread = stashedDeletedThread,
-                undoRemainingDecisec = undoRemainingDecisec,
-                voiceEngine = voiceEngine,
+                pal = pal, searchQuery = searchQuery, onSearchQueryChange = { searchQuery = it },
+                showGemsInDrawer = showGemsInDrawer, onToggleGemsInDrawer = { showGemsInDrawer = !showGemsInDrawer },
+                selectedGemIdx = selectedGemIdx, onSelectGem = { idx -> selectedGemIdx = idx; scope.launch { drawerState.close() } },
+                gems = gems, wikiNodeCount = wikiGraphPayload?.totalNodes ?: 0, threads = threads, activeThreadId = activeThread.id,
+                stashedDeletedThread = stashedDeletedThread, undoRemainingDecisec = undoRemainingDecisec, voiceEngine = voiceEngine,
                 onStartFreshConversation = { startFreshConversation() },
-                onOpenVaultTab = { tab ->
-                    scope.launch { drawerState.close() }
-                    vaultInitialTab = tab
-                    showMemoryExplorer = true
-                    refreshVaultExplorer()
-                },
-                onSelectThread = { id ->
-                    activeThreadId = id
-                    scope.launch { drawerState.close() }
-                },
-                onTogglePinThread = { id ->
-                    threads = threads.map { if (it.id == id) it.copy(pinned = !it.pinned) else it }
-                    persistThreadsAsync(id)
-                },
+                onOpenVaultTab = { tab -> scope.launch { drawerState.close() }; vaultInitialTab = tab; showMemoryExplorer = true; refreshVaultExplorer() },
+                onSelectThread = { id -> activeThreadId = id; scope.launch { drawerState.close() } },
+                onTogglePinThread = { id -> threads = threads.map { if (it.id == id) it.copy(pinned = !it.pinned) else it }; persistThreadsAsync(id) },
                 onDeleteThreadWithUndo = { th ->
                     stashedDeletedThread = th
                     undoDeadlineElapsedMs = SystemClock.elapsedRealtime() + 4500L
                     val rem = threads.filterNot { it.id == th.id }
                     if (rem.isEmpty()) {
                         val fresh = SynapseChatThread("th_" + UUID.randomUUID().toString().take(8), "Percakapan Baru", false, emptyList())
-                        threads = listOf(fresh)
-                        activeThreadId = fresh.id
+                        threads = listOf(fresh); activeThreadId = fresh.id
                     } else {
-                        threads = rem
-                        if (activeThreadId == th.id) activeThreadId = rem.first().id
+                        threads = rem; if (activeThreadId == th.id) activeThreadId = rem.first().id
                     }
                     persistThreadsAsync()
                 },
                 onUndoDeleteThread = {
                     stashedDeletedThread?.let { restored ->
                         threads = listOf(restored) + threads.filterNot { it.id == restored.id }
-                        activeThreadId = restored.id
-                        persistThreadsAsync(restored.id)
+                        activeThreadId = restored.id; persistThreadsAsync(restored.id)
                     }
-                    stashedDeletedThread = null
-                    undoDeadlineElapsedMs = 0L
+                    stashedDeletedThread = null; undoDeadlineElapsedMs = 0L
                 },
                 onToggleTheme = {
                     isDaylightTheme = !isDaylightTheme
@@ -406,178 +324,108 @@ fun NexusSynapseLiquidPearlApp(
             )
         }
     ) {
-        Box(modifier = Modifier.fillMaxSize().background(bgApp).imePadding()) {
-            LiquidGlassAmbientBackdrop(isDaylightTheme = isDaylightTheme)
-            LiquidTopDownHeroStage(
-                bgColor = bgApp,
-                compact = activeThread.turns.isNotEmpty() && !forceExpandCanopy,
-                isActiveEnergy = isSending || voiceState == "LISTENING" || voiceState == "SPEAKING",
-                liveAmplitude01 = voiceAmplitude01,
-                isLightStatusBar = isLightStatusBar,
-                expandedHeight = 290.dp,
-                compactHeight = 68.dp,
-                onClickCompact = { forceExpandCanopy = !forceExpandCanopy }
+        Box(modifier = Modifier.fillMaxSize().background(pal.bgApp).imePadding()) {
+            SynapseChatViewportContent(
+                modifier = Modifier.fillMaxSize().opticalBackdropSource(opticalBackdrop),
+                topContentPadding = statusTopInset + 72.dp,
+                bottomContentPadding = navBottomInset + 144.dp,
+                pal = pal, activeThread = activeThread, listState = listState, coachPulse = coachPulse,
+                incognito = incognito, expandFocusCoachCard = expandFocusCoachCard,
+                onToggleExpandFocusCoachCard = { expandFocusCoachCard = !expandFocusCoachCard },
+                speakingTurnId = speakingTurnId, voiceState = voiceState, isReadingExternalLinks = isReadingExternalLinks,
+                modifyMenuTurnId = modifyMenuTurnId, onModifyMenuTurnIdChange = { modifyMenuTurnId = it },
+                voiceEngine = voiceEngine,
+                onOpenVaultTab = { tab -> vaultInitialTab = tab; showMemoryExplorer = true; refreshVaultExplorer() },
+                onSubmitPrompt = { rawQ, ovModel, skipBubble -> submitPrompt(rawQ, overrideModel = ovModel, skipUserBubble = skipBubble) },
+                onOpenCanvas = { lang, code -> canvasPreview = lang to code },
+                onDownloadR2Artifact = { art -> downloadAndOpenR2Artifact(art) },
+                onPinDraft = { dom, fact -> pinDialogDraft = dom to fact },
+                onShowToast = { showToast(it) }
             )
 
-            Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
-                SynapseTopHeaderAndChatViewport(
-                    pal = pal,
-                    secret = secret,
-                    models = models,
-                    selectedModel = selectedModel,
-                    onSelectModel = { selectedModel = it },
-                    showModelMenu = showModelMenu,
-                    onShowModelMenuChange = { showModelMenu = it },
-                    gems = gems,
-                    selectedGemIdx = selectedGemIdx,
-                    activeThread = activeThread,
-                    listState = listState,
-                    coachPulse = coachPulse,
-                    incognito = incognito,
-                    expandFocusCoachCard = expandFocusCoachCard,
-                    onToggleExpandFocusCoachCard = { expandFocusCoachCard = !expandFocusCoachCard },
-                    speakingTurnId = speakingTurnId,
-                    voiceState = voiceState,
-                    isReadingExternalLinks = isReadingExternalLinks,
-                    modifyMenuTurnId = modifyMenuTurnId,
-                    onModifyMenuTurnIdChange = { modifyMenuTurnId = it },
-                    toastMsg = toastMsg,
-                    voiceEngine = voiceEngine,
-                    onToggleDrawer = {
-                        scope.launch { if (drawerState.isClosed) drawerState.open() else drawerState.close() }
-                    },
-                    onOpenVaultTab = { tab ->
-                        vaultInitialTab = tab
-                        showMemoryExplorer = true
-                        refreshVaultExplorer()
-                    },
-                    onStartFreshConversation = { startFreshConversation() },
-                    onSubmitPrompt = { rawQ, ovModel, skipBubble ->
-                        submitPrompt(rawQ, overrideModel = ovModel, skipUserBubble = skipBubble)
-                    },
-                    onOpenCanvas = { lang, code -> canvasPreview = lang to code },
-                    onDownloadR2Artifact = { art -> downloadAndOpenR2Artifact(art) },
-                    onPinDraft = { dom, fact -> pinDialogDraft = dom to fact },
-                    onShowToast = { showToast(it) }
+            Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding()) {
+                SynapseTopHeaderBar(
+                    backdrop = opticalBackdrop, pal = pal, secret = secret, models = models,
+                    selectedModel = selectedModel, onSelectModel = { selectedModel = it },
+                    showModelMenu = showModelMenu, onShowModelMenuChange = { showModelMenu = it },
+                    gems = gems, selectedGemIdx = selectedGemIdx,
+                    onToggleDrawer = { scope.launch { if (drawerState.isClosed) drawerState.open() else drawerState.close() } },
+                    onOpenVaultTab = { tab -> vaultInitialTab = tab; showMemoryExplorer = true; refreshVaultExplorer() },
+                    onStartFreshConversation = { startFreshConversation() }
                 )
+            }
+
+            Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()) {
+                if (toastMsg.isNotBlank()) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.clip(CircleShape).background(pal.ink1).padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            Text(text = toastMsg, color = pal.bgApp, style = SynapseTypeTokens.LabelStrong)
+                        }
+                    }
+                }
 
                 SynapseBottomToolsAndComposer(
-                    pal = pal,
-                    showPlusSheet = showPlusSheet,
-                    onTogglePlusSheet = { showPlusSheet = !showPlusSheet },
-                    onClosePlusSheet = { showPlusSheet = false },
+                    backdrop = opticalBackdrop, pal = pal, showPlusSheet = showPlusSheet,
+                    onTogglePlusSheet = { showPlusSheet = !showPlusSheet }, onClosePlusSheet = { showPlusSheet = false },
                     requestPdfR2 = requestPdfR2,
                     onToggleRequestPdfR2 = {
                         requestPdfR2 = !requestPdfR2
                         showToast(if (requestPdfR2) "Sintesis Laporan PDF Brankas R2 aktif" else "Sintesis PDF R2 dimatikan")
                     },
-                    isCopyingAttachment = isCopyingAttachment,
-                    onCancelAttachmentUpload = { uploadJob?.cancel() },
-                    pendingAttachment = pendingAttachment,
-                    onClearPendingAttachment = { pendingAttachment = null },
-                    liveComposerLinks = liveComposerLinks,
-                    input = input,
-                    onInputChange = { input = it },
+                    isCopyingAttachment = isCopyingAttachment, onCancelAttachmentUpload = { uploadJob?.cancel() },
+                    pendingAttachment = pendingAttachment, onClearPendingAttachment = { pendingAttachment = null },
+                    liveComposerLinks = liveComposerLinks, input = input, onInputChange = { input = it },
                     incognito = incognito,
                     onToggleIncognito = {
                         incognito = !incognito
                         showToast(if (incognito) "Mode Tanpa Memori aktif" else "Memori Hibrida 3-Lapis aktif kembali")
                     },
-                    voiceState = voiceState,
-                    voiceAmplitude01 = voiceAmplitude01,
-                    isSending = isSending,
+                    voiceState = voiceState, isSending = isSending,
                     onPickImage = { filePickerLauncher.launch("image/*") },
                     onPickAnyFile = { filePickerLauncher.launch("*/*") },
-                    onOpenConstellation = {
-                        vaultInitialTab = 0
-                        showMemoryExplorer = true
-                        refreshVaultExplorer()
-                    },
+                    onOpenConstellation = { vaultInitialTab = 0; showMemoryExplorer = true; refreshVaultExplorer() },
                     onStartListening = onStartListening,
                     onSendCurrentInput = {
                         val q = input.ifBlank { if (pendingAttachment != null) "Analisis lampiran ini." else "" }
                         if (q.isNotBlank()) {
-                            val alts = pendingSttAlternatives
-                            input = ""
-                            pendingSttAlternatives = emptyList()
+                            val alts = pendingSttAlternatives; input = ""; pendingSttAlternatives = emptyList()
                             submitPrompt(q, sttAlternatives = alts)
                         }
                     },
-                    onLaunchLiveVoiceStage = {
-                        showLiveOverlay = true
-                        onStartListening()
-                    }
+                    onLaunchLiveVoiceStage = { showLiveOverlay = true; onStartListening() }
                 )
             }
 
             NexusSynapseOverlaysHost(
-                pal = pal,
-                prefs = prefs,
-                cloud = cloud,
-                voiceEngine = voiceEngine,
-                baseUrl = baseUrl,
-                onBaseUrlChange = { baseUrl = it },
-                secret = secret,
-                onSecretChange = { secret = it },
-                activeThread = activeThread,
-                isSending = isSending,
-                voiceState = voiceState,
-                voiceAmplitude01 = voiceAmplitude01,
-                speakingTurnId = speakingTurnId,
-                partialCaption = partialCaption,
-                showLiveOverlay = showLiveOverlay,
-                onCloseLiveOverlay = { showLiveOverlay = false },
-                handsFreeLive = handsFreeLive,
-                onToggleHandsFreeLive = {
-                    handsFreeLive = !handsFreeLive
-                    voiceEngine?.continuousHandsFree = handsFreeLive
-                },
-                onStartListening = onStartListening,
-                canvasPreview = canvasPreview,
-                onOpenCanvas = { lang, code -> canvasPreview = lang to code },
-                onCloseCanvasPreview = { canvasPreview = null },
-                pinDialogDraft = pinDialogDraft,
-                onSetPinDialogDraft = { pinDialogDraft = it },
-                showMemoryExplorer = showMemoryExplorer,
-                onCloseMemoryExplorer = { showMemoryExplorer = false },
-                vaultInitialTab = vaultInitialTab,
-                vaultSnapshot = vaultSnapshot,
-                wikiGraphPayload = wikiGraphPayload,
-                onWikiGraphPayloadChange = { wikiGraphPayload = it },
-                isLoadingVault = isLoadingVault,
-                onIsLoadingVaultChange = { isLoadingVault = it },
-                vaultSearchQuery = vaultSearchQuery,
-                onVaultSearchQueryChange = { vaultSearchQuery = it },
-                onRefreshVaultExplorer = { refreshVaultExplorer() },
+                pal = pal, prefs = prefs, cloud = cloud, voiceEngine = voiceEngine,
+                baseUrl = baseUrl, onBaseUrlChange = { baseUrl = it }, secret = secret, onSecretChange = { secret = it },
+                activeThread = activeThread, isSending = isSending, voiceState = voiceState,
+                voiceAmplitude01 = voiceAmplitude01, speakingTurnId = speakingTurnId, partialCaption = partialCaption,
+                showLiveOverlay = showLiveOverlay, onCloseLiveOverlay = { showLiveOverlay = false },
+                handsFreeLive = handsFreeLive, onToggleHandsFreeLive = { handsFreeLive = !handsFreeLive; voiceEngine?.continuousHandsFree = handsFreeLive },
+                onStartListening = onStartListening, canvasPreview = canvasPreview,
+                onOpenCanvas = { lang, code -> canvasPreview = lang to code }, onCloseCanvasPreview = { canvasPreview = null },
+                pinDialogDraft = pinDialogDraft, onSetPinDialogDraft = { pinDialogDraft = it },
+                showMemoryExplorer = showMemoryExplorer, onCloseMemoryExplorer = { showMemoryExplorer = false },
+                vaultInitialTab = vaultInitialTab, vaultSnapshot = vaultSnapshot, wikiGraphPayload = wikiGraphPayload,
+                onWikiGraphPayloadChange = { wikiGraphPayload = it }, isLoadingVault = isLoadingVault,
+                onIsLoadingVaultChange = { isLoadingVault = it }, vaultSearchQuery = vaultSearchQuery,
+                onVaultSearchQueryChange = { vaultSearchQuery = it }, onRefreshVaultExplorer = { refreshVaultExplorer() },
                 onDownloadR2Artifact = { art -> downloadAndOpenR2Artifact(art) },
                 onSubmitPromptSimple = { promptText -> submitPrompt(promptText) },
-                showSettings = showSettings,
-                onCloseSettings = { showSettings = false },
-                vaultSummaryText = vaultSummaryText,
-                onVaultSummaryTextChange = { vaultSummaryText = it },
-                onCoachPulseChange = { coachPulse = it },
-                preferOnnxTts = preferOnnxTts,
-                onPreferOnnxTtsChange = { preferOnnxTts = it },
-                autoReadChatTts = autoReadChatTts,
-                onAutoReadChatTtsChange = { autoReadChatTts = it },
-                ttsRate = ttsRate,
-                onTtsRateChange = { ttsRate = it },
-                ttsPitch = ttsPitch,
-                onTtsPitchChange = { ttsPitch = it },
-                onnxInstalled = onnxInstalled,
-                onOnnxInstalledChange = { onnxInstalled = it },
-                onnxVerifiedReady = onnxVerifiedReady,
-                onnxLiveDiagnostics = onnxLiveDiagnostics,
-                isDownloadingOnnx = isDownloadingOnnx,
-                onIsDownloadingOnnxChange = { isDownloadingOnnx = it },
-                onnxDownloadPct = onnxDownloadPct,
-                onOnnxDownloadPctChange = { onnxDownloadPct = it },
-                onnxDownloadStatus = onnxDownloadStatus,
-                onOnnxDownloadStatusChange = { onnxDownloadStatus = it },
-                proactivePushEnabled = proactivePushEnabled,
+                showSettings = showSettings, onCloseSettings = { showSettings = false },
+                vaultSummaryText = vaultSummaryText, onVaultSummaryTextChange = { vaultSummaryText = it },
+                onCoachPulseChange = { coachPulse = it }, preferOnnxTts = preferOnnxTts,
+                onPreferOnnxTtsChange = { preferOnnxTts = it }, autoReadChatTts = autoReadChatTts,
+                onAutoReadChatTtsChange = { autoReadChatTts = it }, ttsRate = ttsRate, onTtsRateChange = { ttsRate = it },
+                ttsPitch = ttsPitch, onTtsPitchChange = { ttsPitch = it }, onnxInstalled = onnxInstalled,
+                onOnnxInstalledChange = { onnxInstalled = it }, onnxVerifiedReady = onnxVerifiedReady,
+                onnxLiveDiagnostics = onnxLiveDiagnostics, isDownloadingOnnx = isDownloadingOnnx,
+                onIsDownloadingOnnxChange = { isDownloadingOnnx = it }, onnxDownloadPct = onnxDownloadPct,
+                onOnnxDownloadPctChange = { onnxDownloadPct = it }, onnxDownloadStatus = onnxDownloadStatus,
+                onOnnxDownloadStatusChange = { onnxDownloadStatus = it }, proactivePushEnabled = proactivePushEnabled,
                 onProactivePushEnabledChange = { proactivePushEnabled = it },
-                onRequestNotifPermission = onRequestNotifPermission,
-                onShowToast = { showToast(it) }
+                onRequestNotifPermission = onRequestNotifPermission, onShowToast = { showToast(it) }
             )
         }
     }

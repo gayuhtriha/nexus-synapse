@@ -1,12 +1,24 @@
 package id.gayuh.nexus.synapse
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.max
+import kotlin.math.min
 
 class SynapseFoundationCoreTest {
+
+    private fun contrastRatio(fg: Color, bg: Color): Double {
+        val l1 = fg.luminance().toDouble()
+        val l2 = bg.luminance().toDouble()
+        val lighter = max(l1, l2)
+        val darker = min(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
 
     @Test
     fun spokenIndonesianTtsNormalizesScoresClocksAndUnits() {
@@ -76,5 +88,39 @@ class SynapseFoundationCoreTest {
         assertEquals(1, links.size)
         assertNotNull(links.first().url)
         assertTrue(links.first().url.startsWith("https://github.com/toon-format/toon"))
+    }
+
+    @Test
+    fun lightAndDarkPalettesMeetWcagContrastAndTranslucentGlassRules() {
+        val light = buildSynapseSurfacePalette(isDaylightTheme = true)
+        val dark = buildSynapseSurfacePalette(isDaylightTheme = false)
+
+        assertTrue(light.bgApp.luminance() > 0.85f)
+        assertTrue(dark.bgApp.luminance() < 0.05f)
+
+        assertTrue(contrastRatio(light.ink1, light.bgApp) >= 12.0)
+        assertTrue(contrastRatio(light.ink2, light.bgCard) >= 4.5)
+        assertTrue(contrastRatio(dark.ink1, dark.bgApp) >= 12.0)
+        assertTrue(contrastRatio(dark.ink2, dark.bgCard) >= 4.5)
+
+        assertTrue(light.bgGlass.alpha in 0.65f..0.85f)
+        assertTrue(dark.bgGlass.alpha in 0.65f..0.85f)
+    }
+
+    @Test
+    fun typographyScaleLocksToFiveIntegerStepsWithoutFractions() {
+        assertEquals(listOf(12, 14, 16, 18, 28), SynapseTypeTokens.allSizesSp)
+        assertEquals(28, SynapseTypeTokens.Display.fontSize.value.toInt())
+        assertEquals(18, SynapseTypeTokens.Title.fontSize.value.toInt())
+        assertEquals(16, SynapseTypeTokens.Body.fontSize.value.toInt())
+        assertEquals(14, SynapseTypeTokens.Label.fontSize.value.toInt())
+        assertEquals(12, SynapseTypeTokens.Meta.fontSize.value.toInt())
+        assertEquals("tnum", SynapseTypeTokens.Meta.fontFeatureSettings)
+    }
+
+    @Test
+    fun spatialGridEnforcesFourPointMultiplesAndFortyEightDpTouchFloor() {
+        assertEquals(48, SynapseSpaceTokens.minTouchTargetDp)
+        assertTrue(SynapseSpaceTokens.allGridDp.all { it % 4 == 0 })
     }
 }

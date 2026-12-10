@@ -5,30 +5,27 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.CalendarContract
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -54,83 +51,17 @@ enum class GeminiGlyph {
 
 @Composable
 fun GeminiGlyphIcon(glyph: GeminiGlyph, tint: Color, size: Dp = 20.dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val sw = (w * 0.095f).coerceAtLeast(1.6f)
-        val stroke = Stroke(width = sw, cap = StrokeCap.Round)
-
-        when (glyph) {
-            GeminiGlyph.ALARM -> {
-                drawCircle(tint, radius = w * 0.34f, center = Offset(w * 0.50f, h * 0.54f), style = stroke)
-                drawLine(tint, Offset(w * 0.50f, h * 0.54f), Offset(w * 0.50f, h * 0.36f), strokeWidth = sw, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.50f, h * 0.54f), Offset(w * 0.64f, h * 0.62f), strokeWidth = sw, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.16f, h * 0.24f), Offset(w * 0.30f, h * 0.14f), strokeWidth = sw, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.84f, h * 0.24f), Offset(w * 0.70f, h * 0.14f), strokeWidth = sw, cap = StrokeCap.Round)
-            }
-            GeminiGlyph.TIMER -> {
-                drawLine(tint, Offset(w * 0.38f, h * 0.14f), Offset(w * 0.62f, h * 0.14f), strokeWidth = sw, cap = StrokeCap.Round)
-                drawCircle(tint, radius = w * 0.34f, center = Offset(w * 0.50f, h * 0.56f), style = stroke)
-                drawLine(tint, Offset(w * 0.50f, h * 0.56f), Offset(w * 0.64f, h * 0.42f), strokeWidth = sw, cap = StrokeCap.Round)
-            }
-            GeminiGlyph.CALENDAR -> {
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(w * 0.16f, h * 0.22f),
-                    size = Size(w * 0.68f, h * 0.64f),
-                    cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
-                    style = stroke
-                )
-                drawLine(tint, Offset(w * 0.16f, h * 0.40f), Offset(w * 0.84f, h * 0.40f), strokeWidth = sw)
-                drawLine(tint, Offset(w * 0.34f, h * 0.13f), Offset(w * 0.34f, h * 0.28f), strokeWidth = sw, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.66f, h * 0.13f), Offset(w * 0.66f, h * 0.28f), strokeWidth = sw, cap = StrokeCap.Round)
-            }
-            GeminiGlyph.LINK_GLOBE -> {
-                drawCircle(tint, radius = w * 0.37f, center = Offset(w * 0.50f, h * 0.50f), style = stroke)
-                drawLine(tint, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.86f, h * 0.50f), strokeWidth = sw * 0.85f)
-                drawOval(
-                    color = tint,
-                    topLeft = Offset(w * 0.32f, h * 0.14f),
-                    size = Size(w * 0.36f, h * 0.72f),
-                    style = Stroke(width = sw * 0.85f)
-                )
-            }
-            GeminiGlyph.CHEVRON_DOWN -> {
-                val p = Path().apply {
-                    moveTo(w * 0.24f, h * 0.38f)
-                    lineTo(w * 0.50f, h * 0.64f)
-                    lineTo(w * 0.76f, h * 0.38f)
-                }
-                drawPath(p, tint, style = stroke)
-            }
-            GeminiGlyph.GEMS_DIAMOND -> {
-                val p = Path().apply {
-                    moveTo(w * 0.50f, h * 0.13f)
-                    lineTo(w * 0.86f, h * 0.44f)
-                    lineTo(w * 0.50f, h * 0.87f)
-                    lineTo(w * 0.14f, h * 0.44f)
-                    close()
-                }
-                drawPath(p, tint, style = stroke)
-                drawLine(tint.copy(alpha = 0.7f), Offset(w * 0.16f, h * 0.44f), Offset(w * 0.84f, h * 0.44f), strokeWidth = sw * 0.8f)
-            }
-            GeminiGlyph.CHAT_BUBBLE -> {
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(w * 0.15f, h * 0.18f),
-                    size = Size(w * 0.70f, h * 0.54f),
-                    cornerRadius = CornerRadius(w * 0.16f, w * 0.16f),
-                    style = stroke
-                )
-                drawLine(tint, Offset(w * 0.28f, h * 0.72f), Offset(w * 0.20f, h * 0.86f), strokeWidth = sw, cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.20f, h * 0.86f), Offset(w * 0.42f, h * 0.72f), strokeWidth = sw, cap = StrokeCap.Round)
-            }
-            GeminiGlyph.REPAIR_WRENCH -> {
-                drawCircle(tint, radius = w * 0.22f, center = Offset(w * 0.65f, h * 0.35f), style = stroke)
-                drawLine(tint, Offset(w * 0.50f, h * 0.50f), Offset(w * 0.18f, h * 0.82f), strokeWidth = sw * 1.25f, cap = StrokeCap.Round)
-            }
-        }
+    val mapped = when (glyph) {
+        GeminiGlyph.ALARM -> SynapseGlyph.ALARM
+        GeminiGlyph.TIMER -> SynapseGlyph.TIMER
+        GeminiGlyph.CALENDAR -> SynapseGlyph.CALENDAR
+        GeminiGlyph.LINK_GLOBE -> SynapseGlyph.LINK_GLOBE
+        GeminiGlyph.CHEVRON_DOWN -> SynapseGlyph.CHEVRON_DOWN
+        GeminiGlyph.GEMS_DIAMOND -> SynapseGlyph.GEMS_DIAMOND
+        GeminiGlyph.CHAT_BUBBLE -> SynapseGlyph.CHAT_BUBBLE
+        GeminiGlyph.REPAIR_WRENCH -> SynapseGlyph.REPAIR_WRENCH
     }
+    SynapseVectorIcon(glyph = mapped, tint = tint, size = size)
 }
 
 @Immutable
@@ -175,13 +106,13 @@ object SynapseClientLinkPrefetcher {
             val (plat, lbl) = when {
                 low.contains("instagram.com/") || low.contains("instagr.am/") -> "INSTAGRAM" to "Instagram Reel / Post"
                 low.contains("youtube.com/") || low.contains("youtu.be/") -> "YOUTUBE" to "YouTube Video"
-                low.contains("x.com/") || low.contains("twitter.com/") -> "X_TWITTER" to "Postingan X / Twitter"
-                low.contains("github.com/") || low.contains("gist.github.com/") -> "GITHUB" to "Repositori / Gist GitHub"
-                low.contains("reddit.com/") || low.contains("redd.it/") -> "REDDIT" to "Diskusi Reddit"
-                low.contains("tiktok.com/") -> "TIKTOK" to "Video TikTok"
+                low.contains("x.com/") || low.contains("twitter.com/") -> "X_TWITTER" to "Postingan X"
+                low.contains("github.com/") || low.contains("gist.github.com/") -> "GITHUB" to "GitHub"
+                low.contains("reddit.com/") || low.contains("redd.it/") -> "REDDIT" to "Reddit"
+                low.contains("tiktok.com/") -> "TIKTOK" to "TikTok"
                 else -> {
                     val host = runCatching { Uri.parse(clean).host?.removePrefix("www.") }.getOrNull().orEmpty().ifBlank { "Web" }
-                    "WEB" to "Halaman $host"
+                    "WEB" to host
                 }
             }
             out.add(DetectedLinkUi(clean, plat, lbl))
@@ -206,10 +137,6 @@ object SynapseClientLinkPrefetcher {
             runCatching { String(Character.toChars(it.groupValues[1].toInt(10))) }.getOrDefault("")
         }
 
-    /**
-     * Prefetches social/web metadata directly from the phone's residential IP (bypasses datacenter blocks on Instagram & YouTube!)
-     * within a strict 2.8s budget so chat remains snappy.
-     */
     suspend fun prefetchResidentialLinkPreviewsJson(text: String): Pair<JSONArray?, String> = withContext(Dispatchers.IO) {
         val detected = detectUrlsInText(text)
         if (detected.isEmpty()) return@withContext (null to "")
@@ -328,7 +255,6 @@ object SynapseClientLinkPrefetcher {
             }
         }
 
-        // Lightweight OpenGraph fallback from residential IP for general sites that block cloud IPs
         runCatching {
             client.newCall(Request.Builder().url(item.url).header("User-Agent", MOBILE_UA).build()).execute().use { r ->
                 if (r.isSuccessful) {
@@ -450,14 +376,8 @@ object SynapseAndroidActionsParser {
 
 @Composable
 fun SynapseAndroidActionCardsSection(
+    pal: SynapseSurfacePalette,
     actions: List<AndroidActionCardUi>,
-    bgCard: Color,
-    ink1: Color,
-    ink2: Color,
-    accent: Color,
-    emerald: Color,
-    amber: Color,
-    borderCol: Color,
     onTriggerAction: (AndroidActionCardUi) -> Unit
 ) {
     if (actions.isEmpty()) return
@@ -465,51 +385,50 @@ fun SynapseAndroidActionCardsSection(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         actions.forEach { act ->
-            val (tone, glyph, btnLabel) = when (act.type) {
-                "SET_ALARM" -> Triple(amber, GeminiGlyph.ALARM, "Pasang Alarm")
-                "SET_TIMER" -> Triple(emerald, GeminiGlyph.TIMER, "Mulai Timer")
-                else -> Triple(accent, GeminiGlyph.CALENDAR, "Buka Kalender")
+            val (glyph, btnLabel) = when (act.type) {
+                "SET_ALARM" -> SynapseGlyph.ALARM to "Alarm"
+                "SET_TIMER" -> SynapseGlyph.TIMER to "Timer"
+                else -> SynapseGlyph.CALENDAR to "Kalender"
             }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlassSurface(isDaylight = bgCard.red > 0.5f, cornerRadius = 22.dp, tint = tone, elevation = 8.dp)
+                    .calmCardSurface(pal = pal, cornerRadius = 16.dp)
                     .clickable { onTriggerAction(act) }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(13.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
-                            .background(tone.copy(alpha = 0.16f)),
+                            .background(pal.bgSubtle),
                         contentAlignment = Alignment.Center
                     ) {
-                        GeminiGlyphIcon(glyph, tone, size = 22.dp)
+                        SynapseVectorIcon(glyph = glyph, tint = pal.accent, size = 20.dp)
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = act.title,
-                            color = ink1,
-                            fontSize = 15.8.sp,
-                            fontWeight = FontWeight.Bold,
+                            color = pal.ink1,
+                            style = SynapseTypeTokens.BodyStrong,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (act.subtitle.isNotBlank()) {
                             Text(
                                 text = act.subtitle,
-                                color = ink2,
-                                fontSize = 13.6.sp,
+                                color = pal.ink2,
+                                style = SynapseTypeTokens.Label,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -518,16 +437,17 @@ fun SynapseAndroidActionCardsSection(
                 }
                 Box(
                     modifier = Modifier
-                        .padding(start = 10.dp)
+                        .padding(start = 12.dp)
+                        .heightIn(min = 40.dp)
                         .clip(CircleShape)
-                        .background(tone)
-                        .padding(horizontal = 15.dp, vertical = 9.dp)
+                        .background(pal.accent)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = btnLabel,
-                        color = Color.White,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold
+                        color = pal.onAccent,
+                        style = SynapseTypeTokens.LabelStrong
                     )
                 }
             }
