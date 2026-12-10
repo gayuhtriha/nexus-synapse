@@ -234,7 +234,7 @@ class MainActivity : ComponentActivity() {
                     i.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
                 val formattedTxt = if (rawTxt.startsWith("http://") || rawTxt.startsWith("https://")) {
-                    "Baca isi link ini secara menyeluruh, rangkum poin ilmunya, dan hubungkan dengan konteks memoriku:\n$rawTxt"
+                    "Baca isi link ini dan rangkum intinya dengan bahasa obrolan yang enak dibaca (kaitkan ke catatanku hanya kalau memang nyambung):\n$rawTxt"
                 } else {
                     rawTxt
                 }
@@ -307,7 +307,7 @@ fun NexusSynapseLiquidPearlApp(
     var showMemoryExplorer by rememberSaveable { mutableStateOf(false) }
     var vaultInitialTab by rememberSaveable { mutableIntStateOf(0) }
     var showLiveOverlay by rememberSaveable { mutableStateOf(false) }
-    var expandFocusCoachCard by rememberSaveable { mutableStateOf(false) }
+    var expandFocusCoachCard by rememberSaveable { mutableStateOf(true) }
     var modifyMenuTurnId by remember { mutableStateOf<String?>(null) }
     var canvasPreview by remember { mutableStateOf<Pair<String, String>?>(null) }
     var forceExpandCanopy by rememberSaveable { mutableStateOf(false) }
@@ -346,11 +346,11 @@ fun NexusSynapseLiquidPearlApp(
     SideEffect { onSyncStatusBarLight(isLightStatusBar) }
 
     // Google Gemini-Inspired Adaptive Obsidian & Alabaster Surfaces
-    val bgApp = if (isDaylightTheme) Color(0xFFF4F6FA) else Color(0xFF0B0E14)
-    val bgDrawer = if (isDaylightTheme) Color(0xFFEEF2F8) else Color(0xFF111622)
-    val bgGlass = if (isDaylightTheme) Color(0xF2FFFFFF) else Color(0xE8161C2B)
-    val bgCard = if (isDaylightTheme) Color(0xFFFFFFFF) else Color(0xFF151B29)
-    val bgSubtle = if (isDaylightTheme) Color(0xFFE4EAF4) else Color(0xFF1D2538)
+    val bgApp = if (isDaylightTheme) Color(0xFFF1F5FC) else Color(0xFF070B12)
+    val bgDrawer = if (isDaylightTheme) Color(0xEBEEF3FB) else Color(0xE60D1321)
+    val bgGlass = if (isDaylightTheme) Color(0xD8FFFFFF) else Color(0xC4141D30)
+    val bgCard = if (isDaylightTheme) Color(0xE0FFFFFF) else Color(0xC9121A2B)
+    val bgSubtle = if (isDaylightTheme) Color(0xCCE2E9F6) else Color(0xB81A2438)
     val ink1 = if (isDaylightTheme) Color(0xFF0F172A) else Color(0xFFF4F7FC)
     val ink2 = if (isDaylightTheme) Color(0xFF4E5E78) else Color(0xFF9AA8BE)
     val accent = if (isDaylightTheme) Color(0xFF1A56DB) else Color(0xFF60A5FA)
@@ -679,9 +679,7 @@ fun NexusSynapseLiquidPearlApp(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
-                            .clip(CircleShape)
-                            .background(bgCard)
-                            .border(1.dp, borderCol, CircleShape)
+                            .liquidGlassCapsule(isDaylight = isDaylightTheme, elevation = 5.dp)
                             .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
@@ -705,9 +703,7 @@ fun NexusSynapseLiquidPearlApp(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
-                            .clip(RoundedCornerShape(26.dp))
-                            .background(accent.copy(alpha = if (isDaylightTheme) 0.14f else 0.20f))
-                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(26.dp))
+                            .liquidGlassCapsule(isDaylight = isDaylightTheme, tint = accent, elevation = 7.dp)
                             .clickable { startFreshConversation() }
                             .padding(horizontal = 18.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -982,9 +978,7 @@ fun NexusSynapseLiquidPearlApp(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(bgCard)
-                            .border(1.dp, borderCol, RoundedCornerShape(20.dp))
+                            .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 22.dp, elevation = 6.dp)
                             .padding(vertical = 4.dp)
                     ) {
                         Row(
@@ -1049,6 +1043,7 @@ fun NexusSynapseLiquidPearlApp(
         }
     ) {
         Box(modifier = Modifier.fillMaxSize().background(bgApp).imePadding()) {
+            LiquidGlassAmbientBackdrop(isDaylightTheme = isDaylightTheme)
             LiquidTopDownHeroStage(
                 bgColor = bgApp,
                 compact = activeThread.turns.isNotEmpty() && !forceExpandCanopy,
@@ -1081,9 +1076,7 @@ fun NexusSynapseLiquidPearlApp(
                     Box {
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(bgGlass)
-                                .border(1.dp, borderCol, RoundedCornerShape(22.dp))
+                                .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 22.dp, elevation = 10.dp)
                                 .clickable { showModelMenu = true }
                                 .padding(horizontal = 16.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1184,100 +1177,124 @@ fun NexusSynapseLiquidPearlApp(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Mau bahas kerjaan, bedah link, atau eksplorasi ilmu hari ini?",
+                                text = "Mau atur ritme hari ini, bedah link, atau lanjut ngulik proyek?",
                                 color = ink2,
-                                fontSize = 22.sp,
-                                lineHeight = 30.sp,
+                                fontSize = 21.sp,
+                                lineHeight = 29.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            Spacer(Modifier.height(22.dp))
+                            Spacer(Modifier.height(20.dp))
 
-                            // Spacious Readiness & Morning Focus Card
+                            // Refractive Liquid Glass Readiness & Daily Context Brief Card
                             val pulse = coachPulse
                             if (pulse != null && !incognito) {
                                 val isUnfit = pulse.trendCode.contains("KURANG_FIT", ignoreCase = true)
                                 val badgeTone = if (isUnfit) amber else emerald
+                                val cleanBadgeLabel = SynapseUiTextFormatter.tidyCardText(pulse.trendBadge.substringBefore("(").trim())
+                                    .ifBlank { if (isUnfit) "Butuh Pemulihan" else "Siap Produktif" }
+                                val briefParagraphs = remember(pulse.body) { SynapseUiTextFormatter.splitCleanParagraphs(pulse.body) }
+
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(24.dp))
-                                        .background(bgCard)
-                                        .border(1.dp, badgeTone.copy(alpha = 0.40f), RoundedCornerShape(24.dp))
+                                        .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 24.dp, tint = badgeTone, elevation = 10.dp)
                                         .clickable { expandFocusCoachCard = !expandFocusCoachCard }
-                                        .padding(horizontal = 18.dp, vertical = 15.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                            Box(
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Row(
                                                 modifier = Modifier
-                                                    .size(9.dp)
                                                     .clip(CircleShape)
-                                                    .background(badgeTone)
-                                            )
-                                            Spacer(Modifier.width(10.dp))
+                                                    .background(badgeTone.copy(alpha = 0.16f))
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.5.dp)
+                                                        .clip(CircleShape)
+                                                        .background(badgeTone)
+                                                )
+                                                Text(
+                                                    text = "Kesiapan ${pulse.readinessIndex}/100",
+                                                    color = badgeTone,
+                                                    fontSize = 12.6.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
                                             Text(
-                                                text = "Kesiapan ${pulse.readinessIndex}/100 · ${pulse.trendBadge.substringBefore("(").trim()}",
+                                                text = cleanBadgeLabel,
                                                 color = ink1,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.2.sp,
+                                                fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                         Text(
-                                            text = if (expandFocusCoachCard) "Tutup" else "Detail",
+                                            text = if (expandFocusCoachCard) "Ringkas" else "Buka",
                                             color = accent,
-                                            fontSize = 13.8.sp,
-                                            fontWeight = FontWeight.Bold
+                                            fontSize = 13.2.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(start = 8.dp)
                                         )
                                     }
                                     if (expandFocusCoachCard) {
-                                        Text(
-                                            text = pulse.body,
-                                            color = ink2,
-                                            fontSize = 14.8.sp,
-                                            lineHeight = 22.sp
-                                        )
+                                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                            briefParagraphs.forEach { para ->
+                                                Text(
+                                                    text = para,
+                                                    color = ink1.copy(alpha = 0.90f),
+                                                    fontSize = 14.8.sp,
+                                                    lineHeight = 22.6.sp
+                                                )
+                                            }
+                                        }
                                         Box(
                                             modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(accent.copy(alpha = 0.16f))
+                                                .liquidGlassCapsule(isDaylight = isDaylightTheme, tint = accent, elevation = 4.dp)
                                                 .clickable { submitPrompt(pulse.recommendedPrompt) }
                                                 .padding(horizontal = 16.dp, vertical = 9.dp)
                                         ) {
-                                            Text("Jalankan Rencana Fokus Pagi", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                            Text("Atur Ritme Hari Ini →", color = accent, fontSize = 13.8.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
-                                Spacer(Modifier.height(16.dp))
+                                Spacer(Modifier.height(14.dp))
                             }
 
-                            // Gemini-Style Large Action Suggestion Cards
+                            // Liquid Glass Action Suggestion Cards (Clean 2-line hierarchy, zero mid-word clipping)
                             val suggestionCards = listOf(
                                 Triple(
-                                    "Susun Fokus Kerja Pagi",
-                                    "Prioritas coding 08:00–11:00 WIB sesuai kesiapan tubuh",
-                                    "Susun urutan prioritas fokus kerjaku pagi ini (08:00-11:00 WIB) dan pembagian tugas sore sesuai kesiapan tubuhku."
+                                    "Atur Ritme Kerja & Rencana Malam",
+                                    "Kerja meja di kantor siang, dilanjut olahraga sore atau ngulik proyek AI malam",
+                                    "Lihat kondisi tidur dan HRV-ku hari ini, lalu bantu atur ritme kerja meja di kantor sampai sore plus apakah malam nanti enak buat olahraga atau lanjut ngulik proyek AI."
                                 ),
                                 Triple(
                                     "Peta Konstelasi Ilmu 60fps",
-                                    "Jelajahi jaringan Wiki Markdown & ekspor ZIP Obsidian",
+                                    "Jelajahi jaringan Wiki Markdown, taksonomi Garmin & ekspor ZIP Obsidian",
                                     "__OPEN_GRAPH__"
                                 ),
                                 Triple(
-                                    "Korelasi 83 Hari Kesehatan",
-                                    "Evaluasi tren tidur & HRV terhadap kapasitas fokus",
-                                    "Korelasikan tren tidur dan HRV Gayuh Health beberapa hari terakhir terhadap kapasitas kerjaku minggu ini."
+                                    "Korelasi Tidur, HRV & Performa",
+                                    "Evaluasi jam tidur WIB, tebing sirkadian & VO2Max Forerunner 965",
+                                    "Korelasikan pola jam tidur WIB, HRV, dan beban olahragaku beberapa hari terakhir terhadap energi kerjaku minggu ini."
                                 ),
                                 Triple(
-                                    "Atur Timer & Alarm Fokus",
-                                    "Kartu aksi native 1-ketuk ke Jam & Kalender HP",
-                                    "Pasang timer fokus coding 45 menit dan jadwalkan evaluasi arsitektur di kalender besok jam 09:00 sampai 10:00."
+                                    "Pasang Timer & Agenda Proyek Malam",
+                                    "Kartu aksi 1-ketuk langsung ke Jam & Kalender perangkat",
+                                    "Pasang timer fokus 45 menit dan jadwalkan sesi ngulik proyek AI malam ini jam 19:30 sampai 21:00 di kalender."
                                 )
                             )
 
@@ -1286,9 +1303,7 @@ fun NexusSynapseLiquidPearlApp(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(22.dp))
-                                            .background(bgCard)
-                                            .border(1.dp, borderCol, RoundedCornerShape(22.dp))
+                                            .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 22.dp, elevation = 7.dp)
                                             .clickable {
                                                 if (promptCmd == "__OPEN_GRAPH__") {
                                                     vaultInitialTab = 0
@@ -1303,9 +1318,31 @@ fun NexusSynapseLiquidPearlApp(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(cardTitle, color = ink1, fontSize = 15.8.sp, fontWeight = FontWeight.SemiBold)
-                                            Spacer(Modifier.height(2.dp))
-                                            Text(cardSub, color = ink2, fontSize = 13.4.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                text = cardTitle,
+                                                color = ink1,
+                                                fontSize = 15.6.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(
+                                                text = cardSub,
+                                                color = ink2,
+                                                fontSize = 13.4.sp,
+                                                lineHeight = 19.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(start = 12.dp)
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(accent.copy(alpha = 0.13f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text("→", color = accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -1330,17 +1367,21 @@ fun NexusSynapseLiquidPearlApp(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .widthIn(max = 336.dp)
-                                                .clip(RoundedCornerShape(24.dp, 24.dp, 6.dp, 24.dp))
-                                                .background(if (isDaylightTheme) Color(0xFFE2EAF8) else Color(0xFF1C263B))
-                                                .border(1.dp, borderCol, RoundedCornerShape(24.dp, 24.dp, 6.dp, 24.dp))
+                                                .widthIn(max = 338.dp)
+                                                .liquidGlassBubble(
+                                                    isDaylight = isDaylightTheme,
+                                                    shape = RoundedCornerShape(24.dp, 24.dp, 6.dp, 24.dp),
+                                                    tint = accent,
+                                                    elevation = 6.dp
+                                                )
                                                 .padding(horizontal = 18.dp, vertical = 13.dp)
                                         ) {
                                             Text(
-                                                text = turn.text,
+                                                text = turn.text.trim(),
                                                 color = ink1,
-                                                fontSize = 16.5.sp,
-                                                lineHeight = 24.5.sp
+                                                fontSize = 15.8.sp,
+                                                lineHeight = 24.2.sp,
+                                                letterSpacing = 0.1.sp
                                             )
                                         }
                                         if (userLinks.isNotEmpty()) {
@@ -1475,7 +1516,7 @@ fun NexusSynapseLiquidPearlApp(
                                             )
                                         } else {
                                             RichMarkdownAndVisualContent(
-                                                rawMarkdown = turn.text,
+                                                rawMarkdown = SynapseUiTextFormatter.tidyMarkdownProse(turn.text),
                                                 visualBlocksJson = turn.visualBlocksJson,
                                                 ink1 = ink1,
                                                 ink2 = ink2,
@@ -1642,9 +1683,7 @@ fun NexusSynapseLiquidPearlApp(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 6.dp)
-                            .clip(RoundedCornerShape(26.dp))
-                            .background(bgCard)
-                            .border(1.dp, borderCol, RoundedCornerShape(26.dp))
+                            .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 26.dp, elevation = 12.dp)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -1696,9 +1735,7 @@ fun NexusSynapseLiquidPearlApp(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .clip(RoundedCornerShape(30.dp))
-                        .background(bgGlass)
-                        .border(1.dp, borderCol, RoundedCornerShape(30.dp))
+                        .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 30.dp, elevation = 14.dp)
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -2341,9 +2378,9 @@ fun NexusSynapseLiquidPearlApp(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Nexus Synapse v1.3.0", color = ink1, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                            Text("Nexus Synapse v1.3.1", color = ink1, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                text = "Gemini UI · PCM-16 Local ONNX TTS · Link Reader · 60fps Wiki Graph · Backend v1.8.0",
+                                text = "Liquid Glass UI · Humanizer Indonesia · Local ONNX TTS · 60fps Wiki Graph · Backend v1.8.2",
                                 color = ink2,
                                 fontSize = 13.sp
                             )
@@ -2379,9 +2416,7 @@ fun NexusSynapseLiquidPearlApp(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(bgCard)
-                            .border(1.dp, borderCol, RoundedCornerShape(22.dp))
+                            .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 22.dp, elevation = 8.dp)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -2419,9 +2454,7 @@ fun NexusSynapseLiquidPearlApp(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(bgCard)
-                            .border(1.dp, borderCol, RoundedCornerShape(22.dp))
+                            .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 22.dp, elevation = 8.dp)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -2620,9 +2653,7 @@ fun NexusSynapseLiquidPearlApp(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(bgCard)
-                            .border(1.dp, borderCol, RoundedCornerShape(22.dp))
+                            .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 22.dp, elevation = 8.dp)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -2674,12 +2705,11 @@ private fun GlassIconCircleButton(
     onClick: () -> Unit,
     content: @Composable () -> Unit
 ) {
+    val isDaylight = bgColor.red > 0.5f
     Box(
         modifier = Modifier
             .size(diameter)
-            .clip(CircleShape)
-            .background(bgColor)
-            .border(1.dp, borderColor, CircleShape)
+            .liquidGlassCapsule(isDaylight = isDaylight, elevation = 8.dp)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -2696,11 +2726,15 @@ private fun VectorActionChip(
     bold: Boolean = false,
     onClick: () -> Unit
 ) {
+    val isDaylight = bgColor.red > 0.5f
     Row(
         modifier = Modifier
             .height(40.dp)
-            .clip(CircleShape)
-            .background(bgColor)
+            .liquidGlassCapsule(
+                isDaylight = isDaylight,
+                tint = if (bold) textColor else Color.Unspecified,
+                elevation = 4.dp
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2906,9 +2940,7 @@ private fun ThreeLayerVaultExplorerSheet(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(bgCard)
-                                    .border(1.dp, borderCol, RoundedCornerShape(18.dp))
+                                    .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 18.dp, elevation = 5.dp)
                                     .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -2956,7 +2988,7 @@ private fun ThreeLayerVaultExplorerSheet(
                                         )
                                     }
                                 }
-                                Text(h.cleanFact, color = ink1, fontSize = 15.2.sp, lineHeight = 22.5.sp)
+                                Text(SynapseUiTextFormatter.tidyCardText(h.cleanFact), color = ink1, fontSize = 15.2.sp, lineHeight = 23.2.sp)
                             }
                         }
                     }
@@ -3040,9 +3072,7 @@ private fun VaultVectorCardItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(bgCard)
-            .border(1.dp, borderCol, RoundedCornerShape(18.dp))
+            .liquidGlassSurface(isDaylight = bgCard.red > 0.5f, cornerRadius = 18.dp, elevation = 5.dp)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -3069,7 +3099,7 @@ private fun VaultVectorCardItem(
                 )
             }
         }
-        Text(v.summary, color = ink2, fontSize = 14.4.sp, lineHeight = 21.5.sp)
+        Text(SynapseUiTextFormatter.tidyCardText(v.summary), color = ink2, fontSize = 14.6.sp, lineHeight = 22.4.sp)
         if (v.artifacts.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(v.artifacts) { art ->

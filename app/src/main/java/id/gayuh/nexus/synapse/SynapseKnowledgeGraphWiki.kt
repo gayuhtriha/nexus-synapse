@@ -114,11 +114,7 @@ object SynapseWikiGraphParser {
     }
 
     fun replaceWikilinksForDisplay(markdown: String): String {
-        return markdown.replace(WIKILINK_RE) { m ->
-            val target = m.groupValues[1].trim()
-            val alias = m.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }?.trim()
-            "**[[${alias ?: target}]]**"
-        }
+        return SynapseUiTextFormatter.tidyMarkdownProse(markdown)
     }
 
     fun clusterColor(cluster: String, isDaylight: Boolean): Color = when (cluster) {
@@ -770,9 +766,7 @@ fun KnowledgeConstellation60FpsTab(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(bgCard)
-                    .border(1.dp, cCol.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                    .liquidGlassSurface(isDaylight = isDaylightTheme, cornerRadius = 20.dp, tint = cCol, elevation = 8.dp)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
@@ -805,7 +799,7 @@ fun KnowledgeConstellation60FpsTab(
                 }
 
                 Text(
-                    text = selectedNode.summary,
+                    text = SynapseUiTextFormatter.tidyCardText(selectedNode.summary),
                     color = ink2,
                     fontSize = 12.4.sp,
                     lineHeight = 17.8.sp,
@@ -1021,7 +1015,7 @@ fun KnowledgeConstellation60FpsTab(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = resolved?.summary ?: "Halaman belum dibuat — ketuk untuk kompilasi otomatis dengan AI",
+                                        text = resolved?.summary?.let { SynapseUiTextFormatter.tidyCardText(it) } ?: "Halaman belum dibuat — ketuk untuk kompilasi otomatis dengan AI",
                                         color = ink2,
                                         fontSize = 11.3.sp,
                                         maxLines = 1,

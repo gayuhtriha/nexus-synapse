@@ -176,15 +176,60 @@ object SynapseAiCleaner {
                 }
             }
         }
-        return text.replace(STIFF_INTRO_RE, "").trim()
+        val noIntro = text.replace(STIFF_INTRO_RE, "").trim()
+        return if (isStreaming || noIntro.contains("```")) noIntro else humanizeProseSegment(noIntro)
+    }
+
+    fun humanizeProseSegment(text: String): String {
+        if (text.isBlank()) return ""
+        return text
+            .replace(Regex("(?i)^(?:Tentu(?: saja)?!?\\s*|Baik,?\\s*|Pertanyaan (?:yang )?(?:bagus|menarik)[!.]?\\s*)?(?:Mari kita (?:bedah|bahas|analisis)[^.\\n]*\\.\\s*|Penting untuk dicatat bahwa\\s+|Perlu diketahui bahwa\\s+)"), "")
+            .replace(Regex("(?i)\\bkeseimbangan\\s+segar-lelah(?:mu)?\\b"), "kondisi pemulihan (TSB)")
+            .replace(Regex("(?i)\\bpilihan\\s+yang\\s+didukung\\s+bukti\\b"), "langkah yang paling masuk akal")
+            .replace(Regex("(?i)\\bjendela\\s+(?:fokus\\s+)?emas\\b"), "waktu pagi")
+            .replace(Regex("(?i)\\bketajaman\\s+korteks(?:\\s+pagi)?\\b"), "fokus pagi")
+            .replace(Regex("(?i)\\bPenting\\s+untuk\\s+dicatat\\s+bahwa\\s+"), "")
+            .replace(Regex("(?i)\\bHal\\s+ini\\s+menunjukkan\\s+bahwa\\s+"), "Artinya, ")
+            .replace(Regex("\\bAnda\\b"), "kamu")
+            .replace(Regex("(?i)\\bsaya\\s+(catat|simpan|rangkum|cek|bantu|sarankan)\\b"), "aku $1")
+            .replace(" -> ", " → ")
+            .replace(Regex("[ \\t]{2,}"), " ")
+            .trim()
+    }
+
+    private fun fmtClockSpoken(hStr: String, mStr: String): String {
+        val h = hStr.toIntOrNull() ?: return "$hStr:$mStr"
+        val m = mStr.toIntOrNull() ?: return "$hStr:$mStr"
+        return if (m == 0) "jam $h" else "jam $h lewat $m"
     }
 
     fun cleanForSpeech(raw: String): String {
-        return cleanOutput(raw, allowCode = false, isStreaming = false)
-            .replace(Regex("```[\\s\\S]*?```"), " ")
-            .replace(Regex("(?m)^\\s*\\|[\\s\\-:|]+\\|\\s*$"), " ")
-            .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
-            .replace(Regex("[`#*_>~|✦•]"), " ")
+        var s = humanizeProseSegment(
+            cleanOutput(raw, allowCode = false, isStreaming = false)
+                .replace(Regex("```[\\s\\S]*?```"), " ")
+                .replace(Regex("(?m)^\\s*\\|[\\s\\-:|]+\\|\\s*$"), " ")
+                .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+                .replace(Regex("\\[\\[([^\\]|]+)(?:\\|([^\\]]+))?]]"), "$1")
+                .replace(Regex("[`#*_>~|✦•]"), " ")
+        )
+        s = Regex("\\b(\\d{1,2})[:.](\\d{2})\\s*(?:→|->|–|—|-|s/d|sampai)\\s*(\\d{1,2})[:.](\\d{2})(?:\\s*WIB)?\\b", RegexOption.IGNORE_CASE)
+            .replace(s) { mr -> "${fmtClockSpoken(mr.groupValues[1], mr.groupValues[2])} sampai ${fmtClockSpoken(mr.groupValues[3], mr.groupValues[4])} WIB" }
+        s = Regex("\\b(\\d{1,2})[:.](\\d{2})\\s*WIB\\b", RegexOption.IGNORE_CASE)
+            .replace(s) { mr -> "${fmtClockSpoken(mr.groupValues[1], mr.groupValues[2])} WIB" }
+        return s
+            .replace(Regex("\\b(\\d{1,3})\\s*/\\s*100\\b"), "$1 dari 100")
+            .replace(Regex("±\\s*(\\d+)"), "kurang lebih $1")
+            .replace(Regex("(\\d+)\\s*%"), "$1 persen")
+            .replace(Regex("\\b(\\d+),(\\d+)\\b"), "$1 koma $2")
+            .replace(Regex("(?i)\\bSpO2\\b"), "saturasi oksigen")
+            .replace(Regex("(?i)\\bVO2\\s*Max\\b"), "V O 2 maks")
+            .replace(Regex("(?i)\\b(\\d+(?:\\s+koma\\s+\\d+)?)\\s*mnt\\b"), "$1 menit")
+            .replace(Regex("(?i)\\b(\\d+(?:\\s+koma\\s+\\d+)?)\\s*dtk\\b"), "$1 detik")
+            .replace(Regex("(?i)\\b(\\d+(?:\\s+koma\\s+\\d+)?)\\s*ms\\b"), "$1 milidetik")
+            .replace(Regex("(?i)\\b(\\d+(?:\\s+koma\\s+\\d+)?)\\s*bpm\\b"), "$1 detak per menit")
+            .replace(Regex("(?i)\\bkm/j\\b"), "kilometer per jam")
+            .replace(Regex("(?i)\\bs/d\\b"), "sampai")
+            .replace(Regex("(?i)\\bdll\\.?\\b"), "dan lain-lain")
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(6500)

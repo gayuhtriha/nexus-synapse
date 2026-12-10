@@ -103,11 +103,15 @@ object SynapseMarkdownAst {
     private val TABLE_SEP_RE = Regex("^\\s*\\|[\\s\\-:|]+\\|\\s*$")
 
     private val INLINE_TOKEN_RE = Regex(
-        "(`[^`\\n]+`)|(\\*\\*[^*\\n]+?\\*\\*)|(__[^_\\n]+?__)|(~~[^~\\n]+?~~)|(\\[[^\\]\\n]+]\\([^)\\n]+\\))|((?<!\\*)\\*[^*\\s][^*\\n]*?\\*(?!\\*))"
+        "(`[^`\\n]+`)|(\\[\\[[^\\]\\n]+]])|(\\*\\*[^*\\n]+?\\*\\*)|(__[^_\\n]+?__)|(~~[^~\\n]+?~~)|(\\[[^\\]\\n]+]\\([^)\\n]+\\))|((?<!\\*)\\*[^*\\s][^*\\n]*?\\*(?!\\*))"
     )
 
     fun stripMarkdownPlain(text: String): String {
         return text
+            .replace(Regex("\\[\\[([^\\]|#\\n]+)(?:\\|([^\\]\\n]+))?]]")) { mr ->
+                val alias = mr.groupValues.getOrNull(2)?.trim().orEmpty()
+                if (alias.isNotEmpty()) alias else mr.groupValues[1].trim()
+            }
             .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
             .replace("**", "")
             .replace("__", "")
@@ -131,6 +135,19 @@ object SynapseMarkdownAst {
                 }
                 val tok = m.value
                 when {
+                    tok.startsWith("[[") && tok.endsWith("]]") && tok.length > 4 -> {
+                        val inner = tok.substring(2, tok.length - 2)
+                        val label = inner.substringAfter('|', inner).trim()
+                        withStyle(
+                            SpanStyle(
+                                color = accent,
+                                background = accent.copy(alpha = 0.13f),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        ) {
+                            append(" $label ")
+                        }
+                    }
                     tok.startsWith("`") && tok.endsWith("`") && tok.length >= 2 -> {
                         withStyle(
                             SpanStyle(
@@ -198,7 +215,16 @@ object SynapseMarkdownAst {
 
             fun flushPara() {
                 if (paraBuf.isNotEmpty()) {
-                    val joined = paraBuf.joinToString("\n").trim()
+                    val sb = StringBuilder()
+                    for (idxLine in paraBuf.indices) {
+                        val piece = paraBuf[idxLine]
+                        if (idxLine > 0) {
+                            val prev = paraBuf[idxLine - 1]
+                            if (prev.endsWith(":") || prev.endsWith("  ")) sb.append('\n') else sb.append(' ')
+                        }
+                        sb.append(piece.trim())
+                    }
+                    val joined = sb.toString().replace(Regex("[ \\t]{2,}"), " ").trim()
                     if (joined.isNotEmpty()) blocks.add(MdAstBlock.Paragraph(joined))
                     paraBuf.clear()
                 }
@@ -489,7 +515,7 @@ fun RichMarkdownAndVisualContent(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(9.dp)
+        verticalArrangement = Arrangement.spacedBy(11.dp)
     ) {
         if (visualSuite.kpis.size >= 2) {
             KpiSummaryGridCard(
@@ -558,23 +584,30 @@ fun RichMarkdownAndVisualContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = (blk.indent * 14).dp),
+                            .padding(start = (blk.indent * 16).dp),
                         verticalAlignment = Alignment.Top
                     ) {
                         Box(
                             modifier = Modifier
-                                .padding(top = 9.dp, end = 9.dp)
-                                .size(5.5.dp)
-                                .clip(CircleShape)
-                                .background(accent)
-                        )
+                                .width(20.dp)
+                                .padding(top = 9.5.dp),
+                            contentAlignment = Alignment.TopStart
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                            )
+                        }
                         Text(
                             text = remember(blk.text, ink1, accent, bgSubtle) {
                                 SynapseMarkdownAst.toRichAnnotatedString(blk.text, ink1, accent, bgSubtle)
                             },
                             color = ink1,
-                            fontSize = 15.sp,
-                            lineHeight = 22.8.sp,
+                            fontSize = 15.8.sp,
+                            lineHeight = 24.4.sp,
+                            letterSpacing = 0.1.sp,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -584,20 +617,22 @@ fun RichMarkdownAndVisualContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = (blk.indent * 14).dp),
+                            .padding(start = (blk.indent * 16).dp),
                         verticalAlignment = Alignment.Top
                     ) {
                         Box(
                             modifier = Modifier
+                                .widthIn(min = 30.dp)
                                 .padding(top = 2.dp, end = 8.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(accent.copy(alpha = 0.13f))
-                                .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(accent.copy(alpha = 0.14f))
+                                .padding(horizontal = 6.5.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = blk.badge,
                                 color = accent,
-                                fontSize = 12.2.sp,
+                                fontSize = 12.4.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -606,8 +641,9 @@ fun RichMarkdownAndVisualContent(
                                 SynapseMarkdownAst.toRichAnnotatedString(blk.text, ink1, accent, bgSubtle)
                             },
                             color = ink1,
-                            fontSize = 15.sp,
-                            lineHeight = 22.8.sp,
+                            fontSize = 15.8.sp,
+                            lineHeight = 24.4.sp,
+                            letterSpacing = 0.1.sp,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -617,10 +653,8 @@ fun RichMarkdownAndVisualContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(bgSubtle)
-                            .border(1.dp, borderCol, RoundedCornerShape(12.dp))
-                            .padding(11.dp)
+                            .liquidGlassSurface(isDaylight = bgCard.red > 0.5f, cornerRadius = 15.dp, tint = accent, elevation = 4.dp)
+                            .padding(13.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -718,8 +752,9 @@ fun RichMarkdownAndVisualContent(
                             SynapseMarkdownAst.toRichAnnotatedString(blk.text, ink1, accent, bgSubtle)
                         },
                         color = ink1,
-                        fontSize = 15.1.sp,
-                        lineHeight = 23.sp
+                        fontSize = 15.8.sp,
+                        lineHeight = 24.4.sp,
+                        letterSpacing = 0.1.sp
                     )
                 }
             }
@@ -740,9 +775,7 @@ private fun KpiSummaryGridCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(bgSubtle.copy(alpha = 0.72f))
-            .border(1.dp, borderCol, RoundedCornerShape(16.dp))
+            .liquidGlassSurface(isDaylight = bgSubtle.red > 0.5f, cornerRadius = 18.dp, elevation = 5.dp)
             .padding(11.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -823,9 +856,7 @@ private fun ScheduleTimelineCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(bgSubtle.copy(alpha = 0.72f))
-            .border(1.dp, borderCol, RoundedCornerShape(16.dp))
+            .liquidGlassSurface(isDaylight = bgSubtle.red > 0.5f, cornerRadius = 18.dp, elevation = 5.dp)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -918,9 +949,7 @@ private fun AutoMetricChartCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(bgSubtle.copy(alpha = 0.75f))
-            .border(1.dp, borderCol, RoundedCornerShape(16.dp))
+            .liquidGlassSurface(isDaylight = bgSubtle.red > 0.5f, cornerRadius = 18.dp, elevation = 5.dp)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -1084,9 +1113,7 @@ private fun MarkdownTableCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(15.dp))
-            .background(bgCard)
-            .border(1.dp, borderCol, RoundedCornerShape(15.dp))
+            .liquidGlassSurface(isDaylight = bgCard.red > 0.5f, cornerRadius = 18.dp, elevation = 5.dp)
     ) {
         Row(
             modifier = Modifier

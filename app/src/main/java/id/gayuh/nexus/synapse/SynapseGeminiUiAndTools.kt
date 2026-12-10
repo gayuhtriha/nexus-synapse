@@ -476,9 +476,7 @@ fun SynapseAndroidActionCardsSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(bgCard)
-                    .border(1.dp, tone.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                    .liquidGlassSurface(isDaylight = bgCard.red > 0.5f, cornerRadius = 22.dp, tint = tone, elevation = 8.dp)
                     .clickable { onTriggerAction(act) }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
