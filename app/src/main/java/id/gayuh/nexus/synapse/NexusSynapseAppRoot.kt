@@ -382,7 +382,6 @@ fun NexusSynapseLiquidPearlApp(
                         threads = rem
                         if (activeThreadId == th.id) activeThreadId = rem.first().id
                     }
-                    SynapseThreadStore.deleteThreadFileAsync(context, th.id, scope)
                     persistThreadsAsync()
                 },
                 onUndoDeleteThread = {
