@@ -43,21 +43,70 @@ jobs:
           "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_ROOT}" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
           echo "sdk.dir=${ANDROID_SDK_ROOT}" > local.properties
 
-      - name: Install Gradle 8.10.2 & Assemble Release APK
+      - name: Restore Permanent Encrypted Release Keystore
+        env:
+          KS_B64: ${{ secrets.NEXUS_RELEASE_KEYSTORE_B64 }}
         run: |
           set -e
+          if [ -z "${KS_B64}" ]; then
+            echo "::error::Permanent Release Keystore secret NEXUS_RELEASE_KEYSTORE_B64 is missing!"
+            exit 1
+          fi
+          printf '%s' "${KS_B64}" | tr -d ' \n\r' | base64 -d > "${RUNNER_TEMP}/nexus-release.p12"
+          test -s "${RUNNER_TEMP}/nexus-release.p12"
+          echo "NEXUS_KEYSTORE_FILE=${RUNNER_TEMP}/nexus-release.p12" >> "${GITHUB_ENV}"
+
+      - name: Run Core Automated JUnit Tests & Assemble R8 Signed Release APK
+        env:
+          NEXUS_KEYSTORE_PASS: ${{ secrets.NEXUS_KEYSTORE_PASS }}
+          NEXUS_KEY_ALIAS: ${{ secrets.NEXUS_KEY_ALIAS }}
+          NEXUS_KEY_PASS: ${{ secrets.NEXUS_KEY_PASS }}
+        run: |
+          set -e
+          # Enforce <600-line modular gate on split MainActivity screens
+          python3 -c '
+          import pathlib, sys
+          pkg = pathlib.Path("app/src/main/java/id/gayuh/nexus/synapse")
+          targets = [
+            "MainActivity.kt", "SynapseThemePalette.kt", "NexusSynapseAppRoot.kt", "NexusSynapseOverlaysHost.kt", "SynapseTurnOrchestrator.kt",
+            "SynapseNavigationDrawer.kt", "SynapseWelcomeStage.kt", "SynapseChatStreamView.kt", "SynapseBottomComposer.kt",
+            "SynapseModalOverlays.kt", "SynapseSettingsStudioOverlay.kt", "SynapseVaultExplorerSheet.kt"
+          ]
+          for fn in targets:
+              lc = len((pkg / fn).read_text(encoding="utf-8").splitlines())
+              print(f"Gate check {fn}: {lc} lines")
+              if lc >= 600:
+                  sys.exit(f"Modular <600-line gate failed on {fn}: {lc}")
+          '
           curl -fsSL https://services.gradle.org/distributions/gradle-8.10.2-bin.zip -o /tmp/gradle.zip
           unzip -q -o /tmp/gradle.zip -d /tmp/gradle-dist
           chmod +x /tmp/gradle-dist/gradle-8.10.2/bin/gradle
-          /tmp/gradle-dist/gradle-8.10.2/bin/gradle assembleRelease --no-daemon --stacktrace
+          /tmp/gradle-dist/gradle-8.10.2/bin/gradle testReleaseUnitTest assembleRelease --no-daemon --stacktrace
 
           mkdir -p dist_apk
-          APK_OUT=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          APK_OUT=$(find app/build/outputs/apk/release -name "*-release.apk" | head -n 1)
+          if [ -z "${APK_OUT}" ]; then
+            APK_OUT=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          fi
           test -n "${APK_OUT}"
+
+          # Verify permanent V2/V3 cryptographic release signature (must NOT be Android Debug!)
+          APKSIGNER="${ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
+          CERT_INFO=$("${APKSIGNER}" verify --verbose --print-certs "${APK_OUT}")
+          echo "${CERT_INFO}" | grep -E "Verified using|Signer #1 certificate DN|SHA-256 digest"
+          if echo "${CERT_INFO}" | grep -qi "CN=Android Debug"; then
+            echo "::error::APK was signed with ephemeral Android Debug key instead of Permanent Release Keystore!"
+            exit 1
+          fi
+
           SHORT_SHA="${GITHUB_SHA::7}"
           cp "${APK_OUT}" "dist_apk/Nexus-Synapse-latest.apk"
-          cp "${APK_OUT}" "dist_apk/Nexus-Synapse-v1.3.0-${SHORT_SHA}.apk"
+          cp "${APK_OUT}" "dist_apk/Nexus-Synapse-v1.3.2-${SHORT_SHA}.apk"
           ls -lh dist_apk/
+
+      - name: Cleanup Temporary Keystore File
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/nexus-release.p12"
 
       - name: Publish Direct .APK to GitHub Releases
         env:
@@ -65,7 +114,7 @@ jobs:
         run: |
           set -e
           TAG_NAME="latest"
-          VER_TAG="v1.3.0"
+          VER_TAG="v1.3.2"
           SHORT_SHA="${GITHUB_SHA::7}"
           NOTE=$(git log -1 --pretty=%B | head -n 1)
 
@@ -75,12 +124,12 @@ jobs:
           git push -f origin "${VER_TAG}"
 
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
-            gh release upload "${TAG_NAME}" "dist_apk/Nexus-Synapse-latest.apk" "dist_apk/Nexus-Synapse-v1.3.0-${SHORT_SHA}.apk" --clobber
-            gh release edit "${TAG_NAME}" --title "Nexus Synapse v1.3.0 (${SHORT_SHA})" --notes "Unduh langsung APK: Nexus-Synapse-latest.apk — ${NOTE}"
+            gh release upload "${TAG_NAME}" "dist_apk/Nexus-Synapse-latest.apk" "dist_apk/Nexus-Synapse-v1.3.2-${SHORT_SHA}.apk" --clobber
+            gh release edit "${TAG_NAME}" --title "Nexus Synapse v1.3.2 (${SHORT_SHA})" --notes "Unduh langsung APK (R8 + Permanent Release Keystore): Nexus-Synapse-latest.apk — ${NOTE}"
           else
             gh release create "${TAG_NAME}" \
               "dist_apk/Nexus-Synapse-latest.apk" \
-              "dist_apk/Nexus-Synapse-v1.3.0-${SHORT_SHA}.apk" \
-              --title "Nexus Synapse v1.3.0 (${SHORT_SHA})" \
-              --notes "Unduh langsung APK: Nexus-Synapse-latest.apk — ${NOTE}"
+              "dist_apk/Nexus-Synapse-v1.3.2-${SHORT_SHA}.apk" \
+              --title "Nexus Synapse v1.3.2 (${SHORT_SHA})" \
+              --notes "Unduh langsung APK (R8 + Permanent Release Keystore): Nexus-Synapse-latest.apk — ${NOTE}"
           fi

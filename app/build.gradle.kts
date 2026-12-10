@@ -12,19 +12,52 @@ android {
         applicationId = "id.gayuh.nexus.synapse"
         minSdk = 29
         targetSdk = 35
-        versionCode = 131
-        versionName = "1.3.1"
+        versionCode = 132
+        versionName = "1.3.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
+    val ksPath = System.getenv("NEXUS_KEYSTORE_FILE")?.trim().orEmpty()
+    val ksPass = System.getenv("NEXUS_KEYSTORE_PASS")?.trim().orEmpty()
+    val ksAlias = System.getenv("NEXUS_KEY_ALIAS")?.trim().orEmpty()
+    val ksKeyPass = System.getenv("NEXUS_KEY_PASS")?.trim().orEmpty()
+    val hasPermanentKeystore = ksPath.isNotEmpty() && file(ksPath).exists() && ksPass.isNotEmpty() && ksAlias.isNotEmpty()
+
+    signingConfigs {
+        if (hasPermanentKeystore) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = ksKeyPass.ifEmpty { ksPass }
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            signingConfig = if (hasPermanentKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     compileOptions {
@@ -58,4 +91,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.apache.commons:commons-compress:1.26.1")
     implementation(files("libs/sherpa-onnx-2.0.3.aar"))
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
