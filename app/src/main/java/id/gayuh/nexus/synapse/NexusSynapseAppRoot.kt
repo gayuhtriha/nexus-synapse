@@ -3,6 +3,7 @@ package id.gayuh.nexus.synapse
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
@@ -104,14 +106,15 @@ fun NexusSynapseLiquidPearlApp(
     var undoRemainingDecisec by rememberSaveable { mutableIntStateOf(0) }
 
     val activeThread = threads.firstOrNull { it.id == activeThreadId } ?: threads.first()
+    val isInActiveChat = activeThread.turns.isNotEmpty()
     val listState = rememberLazyListState()
     val liveComposerLinks = remember(input) { SynapseClientLinkPrefetcher.detectUrlsInText(input) }
     val opticalBackdrop = rememberSynapseOpticalBackdropState()
 
-    val isLightStatusBar = isDaylightTheme && !showLiveOverlay
-    SideEffect { onSyncStatusBarLight(isLightStatusBar) }
+    SideEffect { onSyncStatusBarLight(isDaylightTheme) }
 
     val pal = remember(isDaylightTheme) { buildSynapseSurfacePalette(isDaylightTheme) }
+    val materialScheme = remember(pal) { buildSynapseMaterialColorScheme(pal) }
     val models = SYNAPSE_MODELS_CATALOG
     val gems = SYNAPSE_GEMS_CATALOG
 
@@ -125,12 +128,28 @@ fun NexusSynapseLiquidPearlApp(
         scope.launch { SynapseThreadStore.saveThreadsAsync(context, snapshot, onlyId) }
     }
 
-    fun startFreshConversation() {
-        val nId = "th_" + UUID.randomUUID().toString().take(8)
-        threads = listOf(SynapseChatThread(nId, "Percakapan Baru", false, emptyList())) + threads
-        activeThreadId = nId
-        persistThreadsAsync(nId)
+    fun goToHomeStage() {
+        voiceEngine?.stopAll()
+        showMemoryExplorer = false
+        showSettings = false
+        showLiveOverlay = false
+        showPlusSheet = false
+        canvasPreview = null
+        pinDialogDraft = null
+        val existingEmpty = threads.firstOrNull { it.turns.isEmpty() }
+        if (existingEmpty != null) {
+            activeThreadId = existingEmpty.id
+        } else {
+            val nId = "th_" + UUID.randomUUID().toString().take(8)
+            threads = listOf(SynapseChatThread(nId, "Percakapan Baru", false, emptyList())) + threads
+            activeThreadId = nId
+            persistThreadsAsync(nId)
+        }
         scope.launch { drawerState.close() }
+    }
+
+    fun startFreshConversation() {
+        goToHomeStage()
     }
 
     fun refreshVaultExplorer() {
@@ -140,6 +159,23 @@ fun NexusSynapseLiquidPearlApp(
             { snap -> vaultSnapshot = snap; vaultSummaryText = snap.summaryLine; snap.proactiveCoach?.let { coachPulse = it } },
             { wikiGraphPayload = it }, { showToast(it) }
         )
+    }
+
+    // Native Android Predictive Back & Edge-Swipe Back Hierarchy
+    val canInterceptBack = pinDialogDraft != null || canvasPreview != null || showLiveOverlay ||
+        showSettings || showMemoryExplorer || showPlusSheet || drawerState.isOpen || isInActiveChat
+
+    BackHandler(enabled = canInterceptBack) {
+        when {
+            pinDialogDraft != null -> pinDialogDraft = null
+            canvasPreview != null -> canvasPreview = null
+            showLiveOverlay -> { voiceEngine?.stopAll(); showLiveOverlay = false }
+            showSettings -> showSettings = false
+            showMemoryExplorer -> showMemoryExplorer = false
+            showPlusSheet -> showPlusSheet = false
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            isInActiveChat -> goToHomeStage()
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -274,159 +310,177 @@ fun NexusSynapseLiquidPearlApp(
         downloadAndOpenR2VaultFileCoroutine(context, scope, cloud, baseUrl, secret, art) { showToast(it) }
     }
 
-    val allowDrawerSwipe = !showLiveOverlay && !showMemoryExplorer && !showSettings && canvasPreview == null
+    val noOverlayActive = !showLiveOverlay && !showMemoryExplorer && !showSettings && canvasPreview == null
     val statusTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        gesturesEnabled = allowDrawerSwipe,
-        drawerContent = {
-            SynapseNavigationDrawerSheet(
-                pal = pal, searchQuery = searchQuery, onSearchQueryChange = { searchQuery = it },
-                showGemsInDrawer = showGemsInDrawer, onToggleGemsInDrawer = { showGemsInDrawer = !showGemsInDrawer },
-                selectedGemIdx = selectedGemIdx, onSelectGem = { idx -> selectedGemIdx = idx; scope.launch { drawerState.close() } },
-                gems = gems, wikiNodeCount = wikiGraphPayload?.totalNodes ?: 0, threads = threads, activeThreadId = activeThread.id,
-                stashedDeletedThread = stashedDeletedThread, undoRemainingDecisec = undoRemainingDecisec, voiceEngine = voiceEngine,
-                onStartFreshConversation = { startFreshConversation() },
-                onOpenVaultTab = { tab -> scope.launch { drawerState.close() }; vaultInitialTab = tab; showMemoryExplorer = true; refreshVaultExplorer() },
-                onSelectThread = { id -> activeThreadId = id; scope.launch { drawerState.close() } },
-                onTogglePinThread = { id -> threads = threads.map { if (it.id == id) it.copy(pinned = !it.pinned) else it }; persistThreadsAsync(id) },
-                onDeleteThreadWithUndo = { th ->
-                    stashedDeletedThread = th
-                    undoDeadlineElapsedMs = SystemClock.elapsedRealtime() + 4500L
-                    val rem = threads.filterNot { it.id == th.id }
-                    if (rem.isEmpty()) {
-                        val fresh = SynapseChatThread("th_" + UUID.randomUUID().toString().take(8), "Percakapan Baru", false, emptyList())
-                        threads = listOf(fresh); activeThreadId = fresh.id
-                    } else {
-                        threads = rem; if (activeThreadId == th.id) activeThreadId = rem.first().id
+    MaterialTheme(colorScheme = materialScheme) {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            gesturesEnabled = noOverlayActive,
+            drawerContent = {
+                SynapseNavigationDrawerSheet(
+                    pal = pal, searchQuery = searchQuery, onSearchQueryChange = { searchQuery = it },
+                    showGemsInDrawer = showGemsInDrawer, onToggleGemsInDrawer = { showGemsInDrawer = !showGemsInDrawer },
+                    selectedGemIdx = selectedGemIdx, onSelectGem = { idx -> selectedGemIdx = idx; scope.launch { drawerState.close() } },
+                    gems = gems, wikiNodeCount = wikiGraphPayload?.totalNodes ?: 0, threads = threads, activeThreadId = activeThread.id,
+                    stashedDeletedThread = stashedDeletedThread, undoRemainingDecisec = undoRemainingDecisec, voiceEngine = voiceEngine,
+                    onGoHome = { goToHomeStage() },
+                    onStartFreshConversation = { startFreshConversation() },
+                    onOpenVaultTab = { tab -> scope.launch { drawerState.close() }; vaultInitialTab = tab; showMemoryExplorer = true; refreshVaultExplorer() },
+                    onSelectThread = { id -> activeThreadId = id; scope.launch { drawerState.close() } },
+                    onTogglePinThread = { id -> threads = threads.map { if (it.id == id) it.copy(pinned = !it.pinned) else it }; persistThreadsAsync(id) },
+                    onDeleteThreadWithUndo = { th ->
+                        stashedDeletedThread = th
+                        undoDeadlineElapsedMs = SystemClock.elapsedRealtime() + 4500L
+                        val rem = threads.filterNot { it.id == th.id }
+                        if (rem.isEmpty()) {
+                            val fresh = SynapseChatThread("th_" + UUID.randomUUID().toString().take(8), "Percakapan Baru", false, emptyList())
+                            threads = listOf(fresh); activeThreadId = fresh.id
+                        } else {
+                            threads = rem; if (activeThreadId == th.id) activeThreadId = rem.first().id
+                        }
+                        persistThreadsAsync()
+                    },
+                    onUndoDeleteThread = {
+                        stashedDeletedThread?.let { restored ->
+                            threads = listOf(restored) + threads.filterNot { it.id == restored.id }
+                            activeThreadId = restored.id; persistThreadsAsync(restored.id)
+                        }
+                        stashedDeletedThread = null; undoDeadlineElapsedMs = 0L
+                    },
+                    onToggleTheme = {
+                        isDaylightTheme = !isDaylightTheme
+                        prefs.edit().putBoolean("daylight_pearl_v12", isDaylightTheme).apply()
+                    },
+                    onOpenSettings = {
+                        scope.launch { drawerState.close() }
+                        onnxInstalled = voiceEngine?.isOnnxModelInstalled() == true
+                        showSettings = true
+                        scope.launch { vaultSummaryText = cloud.fetchVaultSummary(baseUrl, secret) }
                     }
-                    persistThreadsAsync()
-                },
-                onUndoDeleteThread = {
-                    stashedDeletedThread?.let { restored ->
-                        threads = listOf(restored) + threads.filterNot { it.id == restored.id }
-                        activeThreadId = restored.id; persistThreadsAsync(restored.id)
-                    }
-                    stashedDeletedThread = null; undoDeadlineElapsedMs = 0L
-                },
-                onToggleTheme = {
-                    isDaylightTheme = !isDaylightTheme
-                    prefs.edit().putBoolean("daylight_pearl_v12", isDaylightTheme).apply()
-                },
-                onOpenSettings = {
-                    scope.launch { drawerState.close() }
-                    onnxInstalled = voiceEngine?.isOnnxModelInstalled() == true
-                    showSettings = true
-                    scope.launch { vaultSummaryText = cloud.fetchVaultSummary(baseUrl, secret) }
-                }
-            )
-        }
-    ) {
-        Box(modifier = Modifier.fillMaxSize().background(pal.bgApp).imePadding()) {
-            SynapseChatViewportContent(
-                modifier = Modifier.fillMaxSize().opticalBackdropSource(opticalBackdrop),
-                topContentPadding = statusTopInset + 72.dp,
-                bottomContentPadding = navBottomInset + 144.dp,
-                pal = pal, activeThread = activeThread, listState = listState, coachPulse = coachPulse,
-                incognito = incognito, expandFocusCoachCard = expandFocusCoachCard,
-                onToggleExpandFocusCoachCard = { expandFocusCoachCard = !expandFocusCoachCard },
-                speakingTurnId = speakingTurnId, voiceState = voiceState, isReadingExternalLinks = isReadingExternalLinks,
-                modifyMenuTurnId = modifyMenuTurnId, onModifyMenuTurnIdChange = { modifyMenuTurnId = it },
-                voiceEngine = voiceEngine,
-                onOpenVaultTab = { tab -> vaultInitialTab = tab; showMemoryExplorer = true; refreshVaultExplorer() },
-                onSubmitPrompt = { rawQ, ovModel, skipBubble -> submitPrompt(rawQ, overrideModel = ovModel, skipUserBubble = skipBubble) },
-                onOpenCanvas = { lang, code -> canvasPreview = lang to code },
-                onDownloadR2Artifact = { art -> downloadAndOpenR2Artifact(art) },
-                onPinDraft = { dom, fact -> pinDialogDraft = dom to fact },
-                onShowToast = { showToast(it) }
-            )
-
-            Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding()) {
-                SynapseTopHeaderBar(
-                    backdrop = opticalBackdrop, pal = pal, secret = secret, models = models,
-                    selectedModel = selectedModel, onSelectModel = { selectedModel = it },
-                    showModelMenu = showModelMenu, onShowModelMenuChange = { showModelMenu = it },
-                    gems = gems, selectedGemIdx = selectedGemIdx,
-                    onToggleDrawer = { scope.launch { if (drawerState.isClosed) drawerState.open() else drawerState.close() } },
+                )
+            }
+        ) {
+            Box(modifier = Modifier.fillMaxSize().background(pal.bgApp).imePadding()) {
+                SynapseChatViewportContent(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .opticalBackdropSource(opticalBackdrop)
+                        .horizontalMenuSwipe(
+                            enabled = noOverlayActive && drawerState.isClosed,
+                            onSwipeLeft = {
+                                vaultInitialTab = 0
+                                showMemoryExplorer = true
+                                refreshVaultExplorer()
+                            },
+                            onSwipeRight = {
+                                scope.launch { drawerState.open() }
+                            }
+                        ),
+                    topContentPadding = statusTopInset + 72.dp,
+                    bottomContentPadding = navBottomInset + 144.dp,
+                    pal = pal, activeThread = activeThread, listState = listState, coachPulse = coachPulse,
+                    incognito = incognito, expandFocusCoachCard = expandFocusCoachCard,
+                    onToggleExpandFocusCoachCard = { expandFocusCoachCard = !expandFocusCoachCard },
+                    speakingTurnId = speakingTurnId, voiceState = voiceState, isReadingExternalLinks = isReadingExternalLinks,
+                    modifyMenuTurnId = modifyMenuTurnId, onModifyMenuTurnIdChange = { modifyMenuTurnId = it },
+                    voiceEngine = voiceEngine,
                     onOpenVaultTab = { tab -> vaultInitialTab = tab; showMemoryExplorer = true; refreshVaultExplorer() },
-                    onStartFreshConversation = { startFreshConversation() }
+                    onSubmitPrompt = { rawQ, ovModel, skipBubble -> submitPrompt(rawQ, overrideModel = ovModel, skipUserBubble = skipBubble) },
+                    onOpenCanvas = { lang, code -> canvasPreview = lang to code },
+                    onDownloadR2Artifact = { art -> downloadAndOpenR2Artifact(art) },
+                    onPinDraft = { dom, fact -> pinDialogDraft = dom to fact },
+                    onShowToast = { showToast(it) }
                 )
-            }
 
-            Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()) {
-                if (toastMsg.isNotBlank()) {
-                    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
-                        Box(modifier = Modifier.clip(CircleShape).background(pal.ink1).padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            Text(text = toastMsg, color = pal.bgApp, style = SynapseTypeTokens.LabelStrong)
-                        }
-                    }
+                Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding()) {
+                    SynapseTopHeaderBar(
+                        backdrop = opticalBackdrop, pal = pal, secret = secret, models = models,
+                        selectedModel = selectedModel, onSelectModel = { selectedModel = it },
+                        showModelMenu = showModelMenu, onShowModelMenuChange = { showModelMenu = it },
+                        gems = gems, selectedGemIdx = selectedGemIdx, isInActiveChat = isInActiveChat,
+                        onToggleDrawer = { scope.launch { if (drawerState.isClosed) drawerState.open() else drawerState.close() } },
+                        onGoHome = { goToHomeStage() },
+                        onOpenVaultTab = { tab -> vaultInitialTab = tab; showMemoryExplorer = true; refreshVaultExplorer() },
+                        onStartFreshConversation = { startFreshConversation() }
+                    )
                 }
 
-                SynapseBottomToolsAndComposer(
-                    backdrop = opticalBackdrop, pal = pal, showPlusSheet = showPlusSheet,
-                    onTogglePlusSheet = { showPlusSheet = !showPlusSheet }, onClosePlusSheet = { showPlusSheet = false },
-                    requestPdfR2 = requestPdfR2,
-                    onToggleRequestPdfR2 = {
-                        requestPdfR2 = !requestPdfR2
-                        showToast(if (requestPdfR2) "Sintesis Laporan PDF Brankas R2 aktif" else "Sintesis PDF R2 dimatikan")
-                    },
-                    isCopyingAttachment = isCopyingAttachment, onCancelAttachmentUpload = { uploadJob?.cancel() },
-                    pendingAttachment = pendingAttachment, onClearPendingAttachment = { pendingAttachment = null },
-                    liveComposerLinks = liveComposerLinks, input = input, onInputChange = { input = it },
-                    incognito = incognito,
-                    onToggleIncognito = {
-                        incognito = !incognito
-                        showToast(if (incognito) "Mode Tanpa Memori aktif" else "Memori Hibrida 3-Lapis aktif kembali")
-                    },
-                    voiceState = voiceState, isSending = isSending,
-                    onPickImage = { filePickerLauncher.launch("image/*") },
-                    onPickAnyFile = { filePickerLauncher.launch("*/*") },
-                    onOpenConstellation = { vaultInitialTab = 0; showMemoryExplorer = true; refreshVaultExplorer() },
-                    onStartListening = onStartListening,
-                    onSendCurrentInput = {
-                        val q = input.ifBlank { if (pendingAttachment != null) "Analisis lampiran ini." else "" }
-                        if (q.isNotBlank()) {
-                            val alts = pendingSttAlternatives; input = ""; pendingSttAlternatives = emptyList()
-                            submitPrompt(q, sttAlternatives = alts)
+                Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()) {
+                    if (toastMsg.isNotBlank()) {
+                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+                            Box(modifier = Modifier.clip(CircleShape).background(pal.ink1).padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                Text(text = toastMsg, color = pal.bgApp, style = SynapseTypeTokens.LabelStrong)
+                            }
                         }
-                    },
-                    onLaunchLiveVoiceStage = { showLiveOverlay = true; onStartListening() }
+                    }
+
+                    SynapseBottomToolsAndComposer(
+                        backdrop = opticalBackdrop, pal = pal, showPlusSheet = showPlusSheet,
+                        onTogglePlusSheet = { showPlusSheet = !showPlusSheet }, onClosePlusSheet = { showPlusSheet = false },
+                        requestPdfR2 = requestPdfR2,
+                        onToggleRequestPdfR2 = {
+                            requestPdfR2 = !requestPdfR2
+                            showToast(if (requestPdfR2) "Sintesis Laporan PDF Brankas R2 aktif" else "Sintesis PDF R2 dimatikan")
+                        },
+                        isCopyingAttachment = isCopyingAttachment, onCancelAttachmentUpload = { uploadJob?.cancel() },
+                        pendingAttachment = pendingAttachment, onClearPendingAttachment = { pendingAttachment = null },
+                        liveComposerLinks = liveComposerLinks, input = input, onInputChange = { input = it },
+                        incognito = incognito,
+                        onToggleIncognito = {
+                            incognito = !incognito
+                            showToast(if (incognito) "Mode Tanpa Memori aktif" else "Memori Hibrida 3-Lapis aktif kembali")
+                        },
+                        voiceState = voiceState, isSending = isSending,
+                        onPickImage = { filePickerLauncher.launch("image/*") },
+                        onPickAnyFile = { filePickerLauncher.launch("*/*") },
+                        onOpenConstellation = { vaultInitialTab = 0; showMemoryExplorer = true; refreshVaultExplorer() },
+                        onStartListening = onStartListening,
+                        onSendCurrentInput = {
+                            val q = input.ifBlank { if (pendingAttachment != null) "Analisis lampiran ini." else "" }
+                            if (q.isNotBlank()) {
+                                val alts = pendingSttAlternatives; input = ""; pendingSttAlternatives = emptyList()
+                                submitPrompt(q, sttAlternatives = alts)
+                            }
+                        },
+                        onLaunchLiveVoiceStage = { showLiveOverlay = true; onStartListening() }
+                    )
+                }
+
+                NexusSynapseOverlaysHost(
+                    pal = pal, prefs = prefs, cloud = cloud, voiceEngine = voiceEngine,
+                    baseUrl = baseUrl, onBaseUrlChange = { baseUrl = it }, secret = secret, onSecretChange = { secret = it },
+                    activeThread = activeThread, isSending = isSending, voiceState = voiceState,
+                    voiceAmplitude01 = voiceAmplitude01, speakingTurnId = speakingTurnId, partialCaption = partialCaption,
+                    showLiveOverlay = showLiveOverlay, onCloseLiveOverlay = { showLiveOverlay = false },
+                    onGoHome = { goToHomeStage() },
+                    handsFreeLive = handsFreeLive, onToggleHandsFreeLive = { handsFreeLive = !handsFreeLive; voiceEngine?.continuousHandsFree = handsFreeLive },
+                    onStartListening = onStartListening, canvasPreview = canvasPreview,
+                    onOpenCanvas = { lang, code -> canvasPreview = lang to code }, onCloseCanvasPreview = { canvasPreview = null },
+                    pinDialogDraft = pinDialogDraft, onSetPinDialogDraft = { pinDialogDraft = it },
+                    showMemoryExplorer = showMemoryExplorer, onCloseMemoryExplorer = { showMemoryExplorer = false },
+                    vaultInitialTab = vaultInitialTab, vaultSnapshot = vaultSnapshot, wikiGraphPayload = wikiGraphPayload,
+                    onWikiGraphPayloadChange = { wikiGraphPayload = it }, isLoadingVault = isLoadingVault,
+                    onIsLoadingVaultChange = { isLoadingVault = it }, vaultSearchQuery = vaultSearchQuery,
+                    onVaultSearchQueryChange = { vaultSearchQuery = it }, onRefreshVaultExplorer = { refreshVaultExplorer() },
+                    onDownloadR2Artifact = { art -> downloadAndOpenR2Artifact(art) },
+                    onSubmitPromptSimple = { promptText -> submitPrompt(promptText) },
+                    showSettings = showSettings, onCloseSettings = { showSettings = false },
+                    vaultSummaryText = vaultSummaryText, onVaultSummaryTextChange = { vaultSummaryText = it },
+                    onCoachPulseChange = { coachPulse = it }, preferOnnxTts = preferOnnxTts,
+                    onPreferOnnxTtsChange = { preferOnnxTts = it }, autoReadChatTts = autoReadChatTts,
+                    onAutoReadChatTtsChange = { autoReadChatTts = it }, ttsRate = ttsRate, onTtsRateChange = { ttsRate = it },
+                    ttsPitch = ttsPitch, onTtsPitchChange = { ttsPitch = it }, onnxInstalled = onnxInstalled,
+                    onOnnxInstalledChange = { onnxInstalled = it }, onnxVerifiedReady = onnxVerifiedReady,
+                    onnxLiveDiagnostics = onnxLiveDiagnostics, isDownloadingOnnx = isDownloadingOnnx,
+                    onIsDownloadingOnnxChange = { isDownloadingOnnx = it }, onnxDownloadPct = onnxDownloadPct,
+                    onOnnxDownloadPctChange = { onnxDownloadPct = it }, onnxDownloadStatus = onnxDownloadStatus,
+                    onOnnxDownloadStatusChange = { onnxDownloadStatus = it }, proactivePushEnabled = proactivePushEnabled,
+                    onProactivePushEnabledChange = { proactivePushEnabled = it },
+                    onRequestNotifPermission = onRequestNotifPermission, onShowToast = { showToast(it) }
                 )
             }
-
-            NexusSynapseOverlaysHost(
-                pal = pal, prefs = prefs, cloud = cloud, voiceEngine = voiceEngine,
-                baseUrl = baseUrl, onBaseUrlChange = { baseUrl = it }, secret = secret, onSecretChange = { secret = it },
-                activeThread = activeThread, isSending = isSending, voiceState = voiceState,
-                voiceAmplitude01 = voiceAmplitude01, speakingTurnId = speakingTurnId, partialCaption = partialCaption,
-                showLiveOverlay = showLiveOverlay, onCloseLiveOverlay = { showLiveOverlay = false },
-                handsFreeLive = handsFreeLive, onToggleHandsFreeLive = { handsFreeLive = !handsFreeLive; voiceEngine?.continuousHandsFree = handsFreeLive },
-                onStartListening = onStartListening, canvasPreview = canvasPreview,
-                onOpenCanvas = { lang, code -> canvasPreview = lang to code }, onCloseCanvasPreview = { canvasPreview = null },
-                pinDialogDraft = pinDialogDraft, onSetPinDialogDraft = { pinDialogDraft = it },
-                showMemoryExplorer = showMemoryExplorer, onCloseMemoryExplorer = { showMemoryExplorer = false },
-                vaultInitialTab = vaultInitialTab, vaultSnapshot = vaultSnapshot, wikiGraphPayload = wikiGraphPayload,
-                onWikiGraphPayloadChange = { wikiGraphPayload = it }, isLoadingVault = isLoadingVault,
-                onIsLoadingVaultChange = { isLoadingVault = it }, vaultSearchQuery = vaultSearchQuery,
-                onVaultSearchQueryChange = { vaultSearchQuery = it }, onRefreshVaultExplorer = { refreshVaultExplorer() },
-                onDownloadR2Artifact = { art -> downloadAndOpenR2Artifact(art) },
-                onSubmitPromptSimple = { promptText -> submitPrompt(promptText) },
-                showSettings = showSettings, onCloseSettings = { showSettings = false },
-                vaultSummaryText = vaultSummaryText, onVaultSummaryTextChange = { vaultSummaryText = it },
-                onCoachPulseChange = { coachPulse = it }, preferOnnxTts = preferOnnxTts,
-                onPreferOnnxTtsChange = { preferOnnxTts = it }, autoReadChatTts = autoReadChatTts,
-                onAutoReadChatTtsChange = { autoReadChatTts = it }, ttsRate = ttsRate, onTtsRateChange = { ttsRate = it },
-                ttsPitch = ttsPitch, onTtsPitchChange = { ttsPitch = it }, onnxInstalled = onnxInstalled,
-                onOnnxInstalledChange = { onnxInstalled = it }, onnxVerifiedReady = onnxVerifiedReady,
-                onnxLiveDiagnostics = onnxLiveDiagnostics, isDownloadingOnnx = isDownloadingOnnx,
-                onIsDownloadingOnnxChange = { isDownloadingOnnx = it }, onnxDownloadPct = onnxDownloadPct,
-                onOnnxDownloadPctChange = { onnxDownloadPct = it }, onnxDownloadStatus = onnxDownloadStatus,
-                onOnnxDownloadStatusChange = { onnxDownloadStatus = it }, proactivePushEnabled = proactivePushEnabled,
-                onProactivePushEnabledChange = { proactivePushEnabled = it },
-                onRequestNotifPermission = onRequestNotifPermission, onShowToast = { showToast(it) }
-            )
         }
     }
 }

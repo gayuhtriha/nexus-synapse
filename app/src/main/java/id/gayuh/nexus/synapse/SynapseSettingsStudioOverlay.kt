@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
@@ -100,6 +101,7 @@ internal fun SynapseSettingsStudioOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(pal.bgApp)
+            .horizontalMenuSwipe(onSwipeRight = onCloseSettings)
             .systemBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
@@ -110,17 +112,32 @@ internal fun SynapseSettingsStudioOverlay(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Setelan",
-                    color = pal.ink1,
-                    style = SynapseTypeTokens.Display
-                )
-                Text(
-                    text = "Nexus Synapse v1.4.0 · Backend v1.9.0",
-                    color = pal.ink2,
-                    style = SynapseTypeTokens.Meta
-                )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(SynapseSpaceTokens.minTouch)
+                        .calmCardSurface(pal = pal, cornerRadius = 24.dp)
+                        .clickable { onCloseSettings() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    SynapseVectorIcon(glyph = SynapseGlyph.ARROW_LEFT, tint = pal.ink1, size = 20.dp)
+                }
+                Column {
+                    Text(
+                        text = "Setelan",
+                        color = pal.ink1,
+                        style = SynapseTypeTokens.Display
+                    )
+                    Text(
+                        text = "Nexus Synapse v1.4.1 · Backend v2.0.0",
+                        color = pal.ink2,
+                        style = SynapseTypeTokens.Meta
+                    )
+                }
             }
             Spacer(Modifier.width(12.dp))
             Button(
@@ -153,7 +170,6 @@ internal fun SynapseSettingsStudioOverlay(
             }
         }
 
-        // Section 1: Cloud Connection (Sentence case header, calmCardSurface, zero ALL-CAPS eyebrow)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -201,7 +217,6 @@ internal fun SynapseSettingsStudioOverlay(
             }
         }
 
-        // Section 2: Local Neural TTS Studio
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -251,7 +266,6 @@ internal fun SynapseSettingsStudioOverlay(
                 )
             }
 
-            // Quiet borderless sub-well (never a nested card)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -428,7 +442,6 @@ internal fun SynapseSettingsStudioOverlay(
             }
         }
 
-        // Section 3: Autonomous Daily Focus Notifications
         Column(
             modifier = Modifier
                 .fillMaxWidth()

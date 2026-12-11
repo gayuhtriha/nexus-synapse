@@ -19,6 +19,7 @@
 
     <application
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@drawable/ic_synapse_launcher"
         android:roundIcon="@drawable/ic_synapse_launcher"
         android:label="@string/app_name"

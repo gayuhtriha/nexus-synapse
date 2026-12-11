@@ -108,6 +108,26 @@ class SynapseFoundationCoreTest {
     }
 
     @Test
+    fun synapseLiveAndMaterialColorSchemeHonorLightAndDarkThemeParity() {
+        val light = buildSynapseSurfacePalette(isDaylightTheme = true)
+        val dark = buildSynapseSurfacePalette(isDaylightTheme = false)
+
+        assertEquals(light.bgApp, light.liveBg)
+        assertEquals(light.bgCard, light.liveSurface)
+        assertTrue(light.liveBg.luminance() > 0.85f)
+        assertTrue(contrastRatio(light.liveInk, light.liveBg) >= 12.0)
+
+        assertEquals(dark.bgApp, dark.liveBg)
+        assertTrue(dark.liveBg.luminance() < 0.05f)
+        assertTrue(contrastRatio(dark.liveInk, dark.liveBg) >= 12.0)
+
+        val lightM3 = buildSynapseMaterialColorScheme(light)
+        val darkM3 = buildSynapseMaterialColorScheme(dark)
+        assertEquals(light.accent, lightM3.primary)
+        assertEquals(dark.accent, darkM3.primary)
+    }
+
+    @Test
     fun typographyScaleLocksToFiveIntegerStepsWithoutFractions() {
         assertEquals(listOf(12, 14, 16, 18, 28), SynapseTypeTokens.allSizesSp)
         assertEquals(28, SynapseTypeTokens.Display.fontSize.value.toInt())

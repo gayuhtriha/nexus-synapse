@@ -1,8 +1,8 @@
 package id.gayuh.nexus.synapse
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -11,13 +11,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -54,8 +65,8 @@ fun buildSynapseSurfacePalette(isDaylightTheme: Boolean): SynapseSurfacePalette 
             isDaylightTheme = true,
             bgApp = Color(0xFFF7F8FA),
             bgDrawer = Color(0xFFFDFDFE),
-            bgGlass = Color(0xC7FFFFFF),
-            glassEdge = Color(0x17111318),
+            bgGlass = Color(0xCCFFFFFF),
+            glassEdge = Color(0x22111318),
             bgCard = Color(0xFFFFFFFF),
             bgSubtle = Color(0xFFEEF1F5),
             ink1 = Color(0xFF111318),
@@ -67,18 +78,18 @@ fun buildSynapseSurfacePalette(isDaylightTheme: Boolean): SynapseSurfacePalette 
             amber = Color(0xFFD97706),
             danger = Color(0xFFDC2626),
             borderCol = Color(0x14111318),
-            liveBg = Color(0xFF0B0D12),
-            liveSurface = Color(0xFF131720),
-            liveInk = Color(0xFFF3F5F8),
-            liveMuted = Color(0xFF9BA3B2)
+            liveBg = Color(0xFFF7F8FA),
+            liveSurface = Color(0xFFFFFFFF),
+            liveInk = Color(0xFF111318),
+            liveMuted = Color(0xFF5A6270)
         )
     } else {
         SynapseSurfacePalette(
             isDaylightTheme = false,
             bgApp = Color(0xFF0B0D12),
             bgDrawer = Color(0xFF10131A),
-            bgGlass = Color(0xBD131720),
-            glassEdge = Color(0x1FFFFFFF),
+            bgGlass = Color(0xC2131720),
+            glassEdge = Color(0x24FFFFFF),
             bgCard = Color(0xFF131720),
             bgSubtle = Color(0xFF1A1F2B),
             ink1 = Color(0xFFF3F5F8),
@@ -96,6 +107,84 @@ fun buildSynapseSurfacePalette(isDaylightTheme: Boolean): SynapseSurfacePalette 
             liveMuted = Color(0xFF9BA3B2)
         )
     }
+
+fun buildSynapseMaterialColorScheme(pal: SynapseSurfacePalette): ColorScheme =
+    if (pal.isDaylightTheme) {
+        lightColorScheme(
+            primary = pal.accent,
+            onPrimary = pal.onAccent,
+            primaryContainer = pal.bgSubtle,
+            onPrimaryContainer = pal.ink1,
+            secondary = pal.accent,
+            onSecondary = pal.onAccent,
+            background = pal.bgApp,
+            onBackground = pal.ink1,
+            surface = pal.bgCard,
+            onSurface = pal.ink1,
+            surfaceVariant = pal.bgSubtle,
+            onSurfaceVariant = pal.ink2,
+            surfaceContainer = pal.bgCard,
+            surfaceContainerHigh = pal.bgCard,
+            surfaceContainerHighest = pal.bgSubtle,
+            outline = pal.borderCol,
+            outlineVariant = pal.borderCol,
+            error = pal.danger
+        )
+    } else {
+        darkColorScheme(
+            primary = pal.accent,
+            onPrimary = pal.onAccent,
+            primaryContainer = pal.bgSubtle,
+            onPrimaryContainer = pal.ink1,
+            secondary = pal.accent,
+            onSecondary = pal.onAccent,
+            background = pal.bgApp,
+            onBackground = pal.ink1,
+            surface = pal.bgCard,
+            onSurface = pal.ink1,
+            surfaceVariant = pal.bgSubtle,
+            onSurfaceVariant = pal.ink2,
+            surfaceContainer = pal.bgCard,
+            surfaceContainerHigh = pal.bgCard,
+            surfaceContainerHighest = pal.bgSubtle,
+            outline = pal.borderCol,
+            outlineVariant = pal.borderCol,
+            error = pal.danger
+        )
+    }
+
+fun Modifier.horizontalMenuSwipe(
+    enabled: Boolean = true,
+    thresholdDp: Dp = 72.dp,
+    onSwipeLeft: (() -> Unit)? = null,
+    onSwipeRight: (() -> Unit)? = null
+): Modifier = composed {
+    if (!enabled || (onSwipeLeft == null && onSwipeRight == null)) return@composed this
+    val density = LocalDensity.current
+    val thresholdPx = with(density) { thresholdDp.toPx() }
+    val currentLeft by rememberUpdatedState(onSwipeLeft)
+    val currentRight by rememberUpdatedState(onSwipeRight)
+    var dragAccumPx by remember { mutableFloatStateOf(0f) }
+
+    this.pointerInput(thresholdPx) {
+        detectHorizontalDragGestures(
+            onDragStart = { dragAccumPx = 0f },
+            onHorizontalDrag = { _, dragAmount ->
+                dragAccumPx += dragAmount
+            },
+            onDragCancel = { dragAccumPx = 0f },
+            onDragEnd = {
+                val total = dragAccumPx
+                dragAccumPx = 0f
+                if (total <= -thresholdPx) {
+                    currentLeft?.invoke()
+                } else if (total >= thresholdPx) {
+                    currentRight?.invoke()
+                }
+            }
+        )
+    }
+}
 
 object SynapseTypeTokens {
     val allSizesSp: List<Int> = listOf(12, 14, 16, 18, 28)

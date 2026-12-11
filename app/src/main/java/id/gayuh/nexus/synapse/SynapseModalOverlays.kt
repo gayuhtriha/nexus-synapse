@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -49,6 +50,7 @@ internal fun SynapseModalOverlays(
     pal: SynapseSurfacePalette,
     showLiveOverlay: Boolean,
     onCloseLiveOverlay: () -> Unit,
+    onGoHome: () -> Unit,
     handsFreeLive: Boolean,
     onToggleHandsFreeLive: () -> Unit,
     activeThread: SynapseChatThread,
@@ -67,7 +69,7 @@ internal fun SynapseModalOverlays(
 ) {
     val clipboard = LocalClipboardManager.current
 
-    // 1. Dedicated Full-Screen Voice Stage (Synapse Live)
+    // 1. Dedicated Full-Screen Voice Stage (Synapse Live) — Full Light/Dark Parity + Swipe Back
     if (showLiveOverlay) {
         val lastAssistantText = activeThread.turns.lastOrNull { !it.isUser }?.text
             ?.let { SynapseMarkdownAst.stripMarkdownPlain(it) }
@@ -78,6 +80,12 @@ internal fun SynapseModalOverlays(
             modifier = Modifier
                 .fillMaxSize()
                 .background(pal.liveBg)
+                .horizontalMenuSwipe(
+                    onSwipeRight = {
+                        voiceEngine?.stopAll()
+                        onCloseLiveOverlay()
+                    }
+                )
         ) {
             Column(
                 modifier = Modifier
@@ -92,24 +100,43 @@ internal fun SynapseModalOverlays(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = "Synapse Live",
-                            color = pal.liveInk,
-                            style = SynapseTypeTokens.Title
-                        )
-                        Text(
-                            text = voiceEngine?.activeEngineBadge() ?: "TTS Neural Lokal",
-                            color = pal.liveMuted,
-                            style = SynapseTypeTokens.Meta
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(SynapseSpaceTokens.minTouch)
+                                .clip(CircleShape)
+                                .background(pal.liveSurface)
+                                .border(1.dp, pal.borderCol, CircleShape)
+                                .clickable {
+                                    voiceEngine?.stopAll()
+                                    onGoHome()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SynapseVectorIcon(glyph = SynapseGlyph.HOME, tint = pal.liveInk, size = 20.dp)
+                        }
+                        Column {
+                            Text(
+                                text = "Synapse Live",
+                                color = pal.liveInk,
+                                style = SynapseTypeTokens.Title
+                            )
+                            Text(
+                                text = voiceEngine?.activeEngineBadge() ?: "TTS Neural Lokal",
+                                color = pal.liveMuted,
+                                style = SynapseTypeTokens.Meta
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
                             .heightIn(min = SynapseSpaceTokens.minTouch)
                             .clip(CircleShape)
                             .background(pal.liveSurface)
-                            .border(1.dp, pal.glassEdge, CircleShape)
+                            .border(1.dp, pal.borderCol, CircleShape)
                             .clickable { onToggleHandsFreeLive() }
                             .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center
@@ -132,7 +159,8 @@ internal fun SynapseModalOverlays(
                         voiceState = voiceState,
                         amplitude01 = voiceAmplitude01,
                         diameter = 224.dp,
-                        miniMode = false
+                        miniMode = false,
+                        isDaylight = pal.isDaylightTheme
                     )
                 }
 
@@ -172,8 +200,7 @@ internal fun SynapseModalOverlays(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(pal.liveSurface)
+                                .calmCardSurface(pal = pal, cornerRadius = 16.dp)
                                 .verticalScroll(rememberScrollState())
                                 .padding(16.dp)
                         ) {
@@ -233,6 +260,7 @@ internal fun SynapseModalOverlays(
             modifier = Modifier
                 .fillMaxSize()
                 .background(pal.bgApp)
+                .horizontalMenuSwipe(onSwipeRight = onCloseCanvasPreview)
                 .systemBarsPadding()
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)

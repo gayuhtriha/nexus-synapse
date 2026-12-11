@@ -50,6 +50,7 @@ internal fun SynapseNavigationDrawerSheet(
     stashedDeletedThread: SynapseChatThread?,
     undoRemainingDecisec: Int,
     voiceEngine: SynapseDualNeuralVoiceEngine?,
+    onGoHome: () -> Unit,
     onStartFreshConversation: () -> Unit,
     onOpenVaultTab: (Int) -> Unit,
     onSelectThread: (String) -> Unit,
@@ -104,22 +105,44 @@ internal fun SynapseNavigationDrawerSheet(
             Spacer(Modifier.height(12.dp))
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(SynapseSpaceTokens.minTouch)
-                    .clip(CircleShape)
-                    .background(pal.accent)
-                    .clickable { onStartFreshConversation() }
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SynapseVectorIcon(glyph = SynapseGlyph.PLUS, tint = pal.onAccent, size = 20.dp)
-                Text(
-                    text = "Percakapan baru",
-                    color = pal.onAccent,
-                    style = SynapseTypeTokens.LabelStrong
-                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(SynapseSpaceTokens.minTouch)
+                        .calmWellSurface(pal = pal, shape = CircleShape)
+                        .clickable { onGoHome() }
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SynapseVectorIcon(glyph = SynapseGlyph.HOME, tint = pal.accent, size = 18.dp)
+                    Text(
+                        text = "Home",
+                        color = pal.ink1,
+                        style = SynapseTypeTokens.LabelStrong
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .height(SynapseSpaceTokens.minTouch)
+                        .clip(CircleShape)
+                        .background(pal.accent)
+                        .clickable { onStartFreshConversation() }
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SynapseVectorIcon(glyph = SynapseGlyph.PLUS, tint = pal.onAccent, size = 18.dp)
+                    Text(
+                        text = "Chat Baru",
+                        color = pal.onAccent,
+                        style = SynapseTypeTokens.LabelStrong
+                    )
+                }
             }
 
             Spacer(Modifier.height(16.dp))
@@ -282,7 +305,7 @@ internal fun SynapseNavigationDrawerSheet(
                 }
 
                 val filteredThreads = threads
-                    .filter { searchQuery.isBlank() || it.title.contains(searchQuery, true) }
+                    .filter { (it.turns.isNotEmpty() || it.id == activeThreadId) && (searchQuery.isBlank() || it.title.contains(searchQuery, true)) }
                     .sortedByDescending { it.pinned }
                     .take(28)
 
@@ -305,12 +328,12 @@ internal fun SynapseNavigationDrawerSheet(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             SynapseVectorIcon(
-                                glyph = SynapseGlyph.CHAT_BUBBLE,
+                                glyph = if (th.turns.isEmpty()) SynapseGlyph.HOME else SynapseGlyph.CHAT_BUBBLE,
                                 tint = if (isActiveTh) pal.accent else pal.inkMuted,
                                 size = 18.dp
                             )
                             Text(
-                                text = th.title,
+                                text = if (th.turns.isEmpty()) "Home" else th.title,
                                 color = pal.ink1,
                                 style = if (isActiveTh) SynapseTypeTokens.LabelStrong else SynapseTypeTokens.Label,
                                 maxLines = 1,
@@ -318,21 +341,23 @@ internal fun SynapseNavigationDrawerSheet(
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(SynapseSpaceTokens.minTouch)
-                                    .clip(CircleShape)
-                                    .clickable { onTogglePinThread(th.id) },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                SynapseVectorIcon(
-                                    glyph = SynapseGlyph.STAR,
-                                    tint = if (th.pinned) pal.amber else pal.inkMuted,
-                                    size = 16.dp,
-                                    filled = th.pinned
-                                )
+                            if (th.turns.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(SynapseSpaceTokens.minTouch)
+                                        .clip(CircleShape)
+                                        .clickable { onTogglePinThread(th.id) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    SynapseVectorIcon(
+                                        glyph = SynapseGlyph.STAR,
+                                        tint = if (th.pinned) pal.amber else pal.inkMuted,
+                                        size = 16.dp,
+                                        filled = th.pinned
+                                    )
+                                }
                             }
-                            if (threads.size > 1) {
+                            if (threads.size > 1 && th.turns.isNotEmpty()) {
                                 Box(
                                     modifier = Modifier
                                         .size(SynapseSpaceTokens.minTouch)

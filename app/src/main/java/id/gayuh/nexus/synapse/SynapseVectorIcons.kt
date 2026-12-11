@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.dp
 
 enum class SynapseGlyph {
     MENU,
+    HOME,
+    ARROW_LEFT,
     PLUS,
     MOON,
     SUN,
@@ -102,6 +104,23 @@ internal fun buildStudioImageVector(glyph: SynapseGlyph, filled: Boolean = false
         moveTo(4f, 7f); lineTo(20f, 7f)
         moveTo(4f, 12f); lineTo(16f, 12f)
         moveTo(4f, 17f); lineTo(20f, 17f)
+    }
+    SynapseGlyph.HOME -> studioIcon("home") {
+        moveTo(3.5f, 10.5f)
+        lineTo(12f, 3.5f)
+        lineTo(20.5f, 10.5f)
+        moveTo(6f, 9.5f)
+        lineTo(6f, 19.5f)
+        lineTo(18f, 19.5f)
+        lineTo(18f, 9.5f)
+        moveTo(10f, 19.5f)
+        lineTo(10f, 14f)
+        lineTo(14f, 14f)
+        lineTo(14f, 19.5f)
+    }
+    SynapseGlyph.ARROW_LEFT -> studioIcon("arrow_left") {
+        moveTo(19f, 12f); lineTo(5f, 12f)
+        moveTo(11f, 6f); lineTo(5f, 12f); lineTo(11f, 18f)
     }
     SynapseGlyph.PLUS -> studioIcon("plus") {
         moveTo(12f, 5f); lineTo(12f, 19f)

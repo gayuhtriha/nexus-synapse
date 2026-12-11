@@ -56,7 +56,7 @@ jobs:
           test -s "${RUNNER_TEMP}/nexus-release.p12"
           echo "NEXUS_KEYSTORE_FILE=${RUNNER_TEMP}/nexus-release.p12" >> "${GITHUB_ENV}"
 
-      - name: Run Anti-Slop Design Gate, JUnit Tests & Assemble R8 Signed Release APK
+      - name: Run Anti-Slop & Foreground-Crispness Gates, JUnit Tests & Assemble R8 Signed Release APK
         env:
           NEXUS_KEYSTORE_PASS: ${{ secrets.NEXUS_KEYSTORE_PASS }}
           NEXUS_KEY_ALIAS: ${{ secrets.NEXUS_KEY_ALIAS }}
@@ -91,7 +91,12 @@ jobs:
                   sys.exit(f"Typography integer gate failed in {fn}: {frac_sp}")
               if ".liquidGlassSurface(" in txt or ".liquidGlassBubble(" in txt or ".liquidGlassCapsule(" in txt:
                   sys.exit(f"Liquid Glass placement gate failed (legacy content glass found) in {fn}")
-          print("All modular & Apple Liquid UI Design gates passed!")
+          lg_txt = (pkg / "LiquidGlassDesign.kt").read_text(encoding="utf-8")
+          if "graphicsLayer" in lg_txt and "renderEffect = composeBlurEffect" in lg_txt:
+              sys.exit("Foreground-blur regression gate failed: never blur parent graphicsLayer ahead of drawContent()!")
+          if "backdropBlurLayer.renderEffect = composeBlurEffect" not in lg_txt or ".drawBehind" not in lg_txt:
+              sys.exit("Optical backdrop blur must isolate renderEffect strictly on backdropBlurLayer inside drawBehind!")
+          print("All modular, Apple Liquid UI Design, and foreground crispness gates passed!")
           PYEOF
 
           curl -fsSL https://services.gradle.org/distributions/gradle-8.10.2-bin.zip -o /tmp/gradle.zip
@@ -113,10 +118,17 @@ jobs:
             echo "::error::APK was signed with ephemeral Android Debug key instead of Permanent Release Keystore!"
             exit 1
           fi
+          EXPECTED_KS_SHA256=$(keytool -list -v -keystore "${RUNNER_TEMP}/nexus-release.p12" -storetype PKCS12 -storepass "${NEXUS_KEYSTORE_PASS}" -alias "${NEXUS_KEY_ALIAS}" | grep -i "SHA256:" | head -n 1 | awk '{print $2}' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          ACTUAL_APK_SHA256=$(echo "${CERT_INFO}" | grep -i "Signer #1 certificate SHA-256 digest:" | head -n 1 | awk -F': ' '{print $2}' | tr -d ': \r\n' | tr '[:upper:]' '[:lower:]')
+          echo "Verified Keystore SHA-256 == APK Signer SHA-256: ${ACTUAL_APK_SHA256}"
+          if [ -z "${ACTUAL_APK_SHA256}" ] || [ "${EXPECTED_KS_SHA256}" != "${ACTUAL_APK_SHA256}" ]; then
+            echo "::error::APK SHA-256 (${ACTUAL_APK_SHA256}) does not match locked Permanent Release Keystore (${EXPECTED_KS_SHA256})!"
+            exit 1
+          fi
 
           SHORT_SHA="${GITHUB_SHA::7}"
           cp "${APK_OUT}" "dist_apk/Nexus-Synapse-latest.apk"
-          cp "${APK_OUT}" "dist_apk/Nexus-Synapse-v1.4.0-${SHORT_SHA}.apk"
+          cp "${APK_OUT}" "dist_apk/Nexus-Synapse-v1.4.1-${SHORT_SHA}.apk"
           ls -lh dist_apk/
 
       - name: Cleanup Temporary Keystore File
@@ -129,7 +141,7 @@ jobs:
         run: |
           set -e
           TAG_NAME="latest"
-          VER_TAG="v1.4.0"
+          VER_TAG="v1.4.1"
           SHORT_SHA="${GITHUB_SHA::7}"
           NOTE=$(git log -1 --pretty=%B | head -n 1)
 
@@ -139,12 +151,12 @@ jobs:
           git push -f origin "${VER_TAG}"
 
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
-            gh release upload "${TAG_NAME}" "dist_apk/Nexus-Synapse-latest.apk" "dist_apk/Nexus-Synapse-v1.4.0-${SHORT_SHA}.apk" --clobber
-            gh release edit "${TAG_NAME}" --title "Nexus Synapse v1.4.0 (${SHORT_SHA})" --notes "Unduh langsung APK (Apple Liquid UI Design v1.4.0 + R8 + Permanent Release Keystore): Nexus-Synapse-latest.apk — ${NOTE}"
+            gh release upload "${TAG_NAME}" "dist_apk/Nexus-Synapse-latest.apk" "dist_apk/Nexus-Synapse-v1.4.1-${SHORT_SHA}.apk" --clobber
+            gh release edit "${TAG_NAME}" --title "Nexus Synapse v1.4.1 (${SHORT_SHA})" --notes "Unduh langsung APK (In-Place Update v1.4.1 Crisp Foreground + Optical Backdrop Glass): Nexus-Synapse-latest.apk — ${NOTE}"
           else
             gh release create "${TAG_NAME}" \
               "dist_apk/Nexus-Synapse-latest.apk" \
-              "dist_apk/Nexus-Synapse-v1.4.0-${SHORT_SHA}.apk" \
-              --title "Nexus Synapse v1.4.0 (${SHORT_SHA})" \
-              --notes "Unduh langsung APK (Apple Liquid UI Design v1.4.0 + R8 + Permanent Release Keystore): Nexus-Synapse-latest.apk — ${NOTE}"
+              "dist_apk/Nexus-Synapse-v1.4.1-${SHORT_SHA}.apk" \
+              --title "Nexus Synapse v1.4.1 (${SHORT_SHA})" \
+              --notes "Unduh langsung APK (In-Place Update v1.4.1 Crisp Foreground + Optical Backdrop Glass): Nexus-Synapse-latest.apk — ${NOTE}"
           fi

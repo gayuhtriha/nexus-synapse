@@ -16,13 +16,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -35,7 +35,7 @@ import androidx.compose.ui.unit.dp
 /**
  * Real GPU source-backed optical backdrop state (Compose 1.7 GraphicsLayer + RenderEffect blur).
  * Records only the scrolling viewport layer so floating navigation and composer bars blur live
- * content beneath them at 60-120fps without fake painted gradients or stacked content glass.
+ * content beneath them at 60-120fps while keeping foreground icons and text 100% razor-sharp.
  */
 @Stable
 class SynapseOpticalBackdropState internal constructor(
@@ -64,8 +64,10 @@ fun Modifier.opticalBackdropSource(state: SynapseOpticalBackdropState): Modifier
     }
 
 /**
- * Apple HIG True Optical Liquid Glass: strictly reserved for floating functional chrome
- * (sticky top header, floating bottom composer capsule, transient attachment popover).
+ * Apple HIG True Optical Liquid Glass: strictly reserved for floating functional chrome.
+ * IMPORTANT: RenderEffect blur is attached EXCLUSIVELY to the offscreen `backdropBlurLayer`
+ * inside `drawBehind`, NEVER to the composable's own modifier chain, so foreground icons,
+ * model switcher text, and composer input remain 100% crisp and unblurred.
  */
 fun Modifier.floatingOpticalGlass(
     backdrop: SynapseOpticalBackdropState?,
@@ -74,6 +76,7 @@ fun Modifier.floatingOpticalGlass(
     blurRadius: Dp = 24.dp
 ): Modifier = composed {
     val density = LocalDensity.current
+    val backdropBlurLayer = rememberGraphicsLayer()
     var barRootOffset by remember { mutableStateOf(Offset.Zero) }
     val blurPx = with(density) { blurRadius.toPx().coerceAtLeast(1f) }
     val composeBlurEffect = remember(blurPx) {
@@ -84,7 +87,7 @@ fun Modifier.floatingOpticalGlass(
         }
     }
 
-    val fallbackFill = remember(pal) {
+    val glassTintFill = remember(pal) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             pal.bgGlass
         } else {
@@ -92,42 +95,32 @@ fun Modifier.floatingOpticalGlass(
         }
     }
 
-    val blurSamplingModifier = if (backdrop != null && composeBlurEffect != null) {
-        Modifier
-            .onGloballyPositioned { coords ->
-                barRootOffset = coords.positionInRoot()
-            }
-            .graphicsLayer {
-                clip = true
-                this.shape = shape
-                renderEffect = composeBlurEffect
-            }
-            .drawWithContent {
-                drawRect(pal.bgApp)
-                if (backdrop.hasRecordedContent) {
-                    val dx = backdrop.sourceRootOffset.x - barRootOffset.x
-                    val dy = backdrop.sourceRootOffset.y - barRootOffset.y
-                    translate(left = dx, top = dy) {
-                        drawLayer(backdrop.contentLayer)
+    this
+        .onGloballyPositioned { coords ->
+            barRootOffset = coords.positionInRoot()
+        }
+        .clip(shape)
+        .drawBehind {
+            if (backdrop != null && composeBlurEffect != null && size.width > 1f && size.height > 1f) {
+                backdropBlurLayer.renderEffect = composeBlurEffect
+                backdropBlurLayer.clip = true
+                backdropBlurLayer.record {
+                    drawRect(pal.bgApp)
+                    if (backdrop.hasRecordedContent) {
+                        val dx = backdrop.sourceRootOffset.x - barRootOffset.x
+                        val dy = backdrop.sourceRootOffset.y - barRootOffset.y
+                        translate(left = dx, top = dy) {
+                            drawLayer(backdrop.contentLayer)
+                        }
                     }
                 }
-                drawContent()
+                drawLayer(backdropBlurLayer)
             }
-    } else {
-        Modifier
-    }
-
-    this
-        .clip(shape)
-        .then(blurSamplingModifier)
-        .background(fallbackFill, shape)
-        .border(width = 0.5.dp, color = pal.glassEdge, shape = shape)
+            drawRect(glassTintFill)
+        }
+        .border(width = 0.75.dp, color = pal.glassEdge, shape = shape)
 }
 
-/**
- * Surface Ladder Step 4 (Card): Solid calm elevated surface with a 1.dp hairline border ONLY
- * (never border + drop shadow together, and never fake painted glass on content).
- */
 fun Modifier.calmCardSurface(
     pal: SynapseSurfacePalette,
     cornerRadius: Dp = 16.dp
@@ -139,10 +132,6 @@ fun Modifier.calmCardSurface(
         .border(1.dp, pal.borderCol, shape)
 }
 
-/**
- * Surface Ladder Step 3 (Tinted Well): Quiet borderless background well for user chat prompts,
- * search inputs, code containers, and grouped controls.
- */
 fun Modifier.calmWellSurface(
     pal: SynapseSurfacePalette,
     shape: Shape = RoundedCornerShape(16.dp)
@@ -150,7 +139,6 @@ fun Modifier.calmWellSurface(
     .clip(shape)
     .background(pal.bgSubtle, shape)
 
-// Compatibility aliases for non-screen auxiliary canvas widgets (e.g. KnowledgeConstellation graph controls)
 fun Modifier.liquidGlassSurface(
     isDaylight: Boolean,
     cornerRadius: Dp = 16.dp,

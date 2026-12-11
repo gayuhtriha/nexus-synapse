@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -42,7 +43,9 @@ internal fun SynapseTopHeaderBar(
     onShowModelMenuChange: (Boolean) -> Unit,
     gems: List<Pair<String, String>>,
     selectedGemIdx: Int,
+    isInActiveChat: Boolean,
     onToggleDrawer: () -> Unit,
+    onGoHome: () -> Unit,
     onOpenVaultTab: (Int) -> Unit,
     onStartFreshConversation: () -> Unit
 ) {
@@ -53,17 +56,32 @@ internal fun SynapseTopHeaderBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        FloatingChromeIconButton(
-            backdrop = backdrop,
-            pal = pal,
-            onClick = onToggleDrawer
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SynapseVectorIcon(glyph = SynapseGlyph.MENU, tint = pal.ink1, size = 20.dp)
+            FloatingChromeIconButton(
+                backdrop = backdrop,
+                pal = pal,
+                onClick = onToggleDrawer
+            ) {
+                SynapseVectorIcon(glyph = SynapseGlyph.MENU, tint = pal.ink1, size = 20.dp)
+            }
+            if (isInActiveChat) {
+                FloatingChromeIconButton(
+                    backdrop = backdrop,
+                    pal = pal,
+                    onClick = onGoHome
+                ) {
+                    SynapseVectorIcon(glyph = SynapseGlyph.HOME, tint = pal.accent, size = 20.dp)
+                }
+            }
         }
 
-        Box {
+        Box(modifier = Modifier.weight(1f, fill = false).padding(horizontal = 8.dp)) {
             Row(
                 modifier = Modifier
+                    .widthIn(max = 216.dp)
                     .heightIn(min = SynapseSpaceTokens.minTouch)
                     .floatingOpticalGlass(backdrop = backdrop, pal = pal, shape = CircleShape)
                     .clickable { onShowModelMenuChange(true) }
@@ -77,19 +95,24 @@ internal fun SynapseTopHeaderBar(
                         .clip(CircleShape)
                         .background(if (secret.isNotBlank()) pal.emerald else pal.amber)
                 )
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    modifier = Modifier.weight(1f, fill = false),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Text(
                         text = models.firstOrNull { it.first == selectedModel }?.second ?: "Nexus Synapse",
                         color = pal.ink1,
                         style = SynapseTypeTokens.LabelStrong,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (selectedGemIdx != 0) {
                         Text(
                             text = gems[selectedGemIdx].first,
                             color = pal.accent,
                             style = SynapseTypeTokens.Meta,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -129,12 +152,14 @@ internal fun SynapseTopHeaderBar(
             ) {
                 SynapseVectorIcon(glyph = SynapseGlyph.COUNCIL, tint = pal.ink1, size = 20.dp)
             }
-            FloatingChromeIconButton(
-                backdrop = backdrop,
-                pal = pal,
-                onClick = onStartFreshConversation
-            ) {
-                SynapseVectorIcon(glyph = SynapseGlyph.PLUS, tint = pal.ink1, size = 20.dp)
+            if (!isInActiveChat) {
+                FloatingChromeIconButton(
+                    backdrop = backdrop,
+                    pal = pal,
+                    onClick = onStartFreshConversation
+                ) {
+                    SynapseVectorIcon(glyph = SynapseGlyph.PLUS, tint = pal.ink1, size = 20.dp)
+                }
             }
         }
     }
@@ -261,21 +286,12 @@ internal fun SynapseWelcomeEmptyStage(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = if (expandFocusCoachCard) "Tutup" else "Ringkasan",
-                            color = pal.ink2,
-                            style = SynapseTypeTokens.Meta
-                        )
-                        SynapseVectorIcon(
-                            glyph = if (expandFocusCoachCard) SynapseGlyph.CHEVRON_DOWN else SynapseGlyph.CHEVRON_RIGHT,
-                            tint = pal.inkMuted,
-                            size = 16.dp
-                        )
-                    }
+                    SynapseVectorIcon(
+                        glyph = if (expandFocusCoachCard) SynapseGlyph.CHEVRON_DOWN else SynapseGlyph.CHEVRON_RIGHT,
+                        tint = pal.inkMuted,
+                        size = 18.dp,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
                 }
 
                 if (expandFocusCoachCard) {

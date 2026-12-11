@@ -57,7 +57,7 @@ fun LiquidTopDownHeroStage(
 
 /**
  * Calm optical cobalt-pearl voice interference ring reserved strictly for the dedicated
- * Synapse Live voice focus stage (single focal centerpiece when speaking hands-free).
+ * Synapse Live voice focus stage, honoring Light (Alabaster Pearl) & Dark (Obsidian) parity.
  */
 @Composable
 fun PrismaticThinFilmBubbleCanvas(
@@ -65,6 +65,7 @@ fun PrismaticThinFilmBubbleCanvas(
     amplitude01: Float,
     diameter: Dp = 224.dp,
     miniMode: Boolean = false,
+    isDaylight: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -111,6 +112,48 @@ fun PrismaticThinFilmBubbleCanvas(
         }
     }
 
+    val coreColors = if (isDaylight) {
+        listOf(Color(0xFFFFFFFF), Color(0xFFEEF4FC), Color(0xFFDCE8FA))
+    } else {
+        listOf(Color(0xFF0B0D12), Color(0xFF101521), Color(0xFF162033))
+    }
+
+    val outerRingColors = if (isDaylight) {
+        listOf(
+            Color(0xFF0066CC),
+            Color(0xFF2563EB),
+            Color(0xFF60A5FA),
+            Color(0xFF0284C7),
+            Color(0xFF0066CC)
+        )
+    } else {
+        listOf(
+            Color(0xFF2563EB),
+            Color(0xFF60A5FA),
+            Color(0xFF93C5FD),
+            Color(0xFF3B82F6),
+            Color(0xFF2563EB)
+        )
+    }
+
+    val crestRingColors = if (isDaylight) {
+        listOf(
+            Color(0xFF0066CC),
+            Color(0x442563EB),
+            Color(0xFF38BDF8),
+            Color(0x440066CC),
+            Color(0xFF0066CC)
+        )
+    } else {
+        listOf(
+            Color(0xFFEFF6FF),
+            Color(0x3393C5FD),
+            Color(0xFFFFFFFF),
+            Color(0x3360A5FA),
+            Color(0xFFEFF6FF)
+        )
+    }
+
     Canvas(modifier = modifier.size(diameter)) {
         val cx = size.width * 0.5f
         val cy = size.height * 0.5f
@@ -120,7 +163,7 @@ fun PrismaticThinFilmBubbleCanvas(
         if (!miniMode) {
             drawIntoCanvas { c ->
                 val nc = c.nativeCanvas
-                glowPaint.color = Color(0x403B82F6).toArgb()
+                glowPaint.color = (if (isDaylight) Color(0x280066CC) else Color(0x403B82F6)).toArgb()
                 nc.drawCircle(
                     cx - baseR * 0.10f * cos(phase),
                     cy - baseR * 0.10f * sin(phase),
@@ -132,7 +175,7 @@ fun PrismaticThinFilmBubbleCanvas(
 
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color(0xFF0B0D12), Color(0xFF101521), Color(0xFF162033)),
+                colors = coreColors,
                 center = Offset(cx, cy),
                 radius = baseR * 1.02f
             ),
@@ -160,31 +203,13 @@ fun PrismaticThinFilmBubbleCanvas(
 
         drawPath(
             path = buildWaveRingPath(0.0f, 1.25f, 1.02f),
-            brush = Brush.sweepGradient(
-                colors = listOf(
-                    Color(0xFF2563EB),
-                    Color(0xFF60A5FA),
-                    Color(0xFF93C5FD),
-                    Color(0xFF3B82F6),
-                    Color(0xFF2563EB)
-                ),
-                center = Offset(cx, cy)
-            ),
+            brush = Brush.sweepGradient(colors = outerRingColors, center = Offset(cx, cy)),
             style = Stroke(width = swOuter, cap = StrokeCap.Round)
         )
 
         drawPath(
             path = buildWaveRingPath(1.8f, 1.05f, 0.99f),
-            brush = Brush.sweepGradient(
-                colors = listOf(
-                    Color(0xFFEFF6FF),
-                    Color(0x3393C5FD),
-                    Color(0xFFFFFFFF),
-                    Color(0x3360A5FA),
-                    Color(0xFFEFF6FF)
-                ),
-                center = Offset(cx, cy)
-            ),
+            brush = Brush.sweepGradient(colors = crestRingColors, center = Offset(cx, cy)),
             style = Stroke(width = swCrest, cap = StrokeCap.Round)
         )
     }

@@ -54,6 +54,7 @@ internal fun NexusSynapseOverlaysHost(
     partialCaption: String,
     showLiveOverlay: Boolean,
     onCloseLiveOverlay: () -> Unit,
+    onGoHome: () -> Unit,
     handsFreeLive: Boolean,
     onToggleHandsFreeLive: () -> Unit,
     onStartListening: () -> Unit,
@@ -121,6 +122,7 @@ internal fun NexusSynapseOverlaysHost(
         pal = pal,
         showLiveOverlay = showLiveOverlay,
         onCloseLiveOverlay = onCloseLiveOverlay,
+        onGoHome = onGoHome,
         handsFreeLive = handsFreeLive,
         onToggleHandsFreeLive = onToggleHandsFreeLive,
         activeThread = activeThread,
@@ -163,6 +165,7 @@ internal fun NexusSynapseOverlaysHost(
             amber = amber,
             borderCol = borderCol,
             onClose = onCloseMemoryExplorer,
+            onGoHome = onGoHome,
             onRefresh = onRefreshVaultExplorer,
             onAddMemory = { domain, fact -> onSetPinDialogDraft(domain to fact) },
             onConsolidate = {
@@ -229,7 +232,7 @@ internal fun NexusSynapseOverlaysHost(
                 }
             },
             onExportObsidianZip = { g ->
-                onShowToast("Mengekspor paket ZIP Vault Obsidian...")
+                onShowToast("Mengekspor paket ZIP Vault Obsidian (+ Konstelasi.canvas & Brankas.base)...")
                 scope.launch {
                     SynapseWikiGraphParser.exportObsidianVaultZip(context, g)
                         .onSuccess { (zipName, uri) ->
