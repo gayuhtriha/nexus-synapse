@@ -480,6 +480,36 @@ class SynapseCloudClient(private val context: Context) {
         activeWs = null
     }
 
+    private fun sha256Hex(raw: String): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        return md.digest(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    private fun hmacV2Hex(
+        secret: String,
+        method: String,
+        pathWithQuery: String,
+        ts: Long,
+        nonce: String,
+        rawBody: String
+    ): String {
+        val bodyHash = sha256Hex(rawBody)
+        val canonical = "v2\n${method.uppercase()}\n$pathWithQuery\n$ts\n$nonce\n$bodyHash"
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        return mac.doFinal(canonical.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    private fun extractPathWithQuery(urlStr: String): String {
+        return try {
+            val u = java.net.URI(urlStr)
+            val path = if (u.rawPath.isNullOrEmpty()) "/" else u.rawPath
+            if (u.rawQuery.isNullOrEmpty()) path else "$path?${u.rawQuery}"
+        } catch (_: Exception) {
+            "/"
+        }
+    }
+
     private fun hmacHex(secret: String, ts: Long, rawBody: String): String {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
@@ -500,20 +530,37 @@ class SynapseCloudClient(private val context: Context) {
 
     private suspend fun executeAuthedCallAsync(url: String, secret: String, method: String, rawBody: String?): Response {
         val media = "application/json; charset=utf-8".toMediaType()
+        val upperMethod = method.uppercase()
+        val signedBody = if (upperMethod == "POST") (rawBody ?: "{}") else ""
+        val pathWithQuery = extractPathWithQuery(url)
         val ts = System.currentTimeMillis()
-        val b1 = Request.Builder().url(url)
+        val nonce = java.util.UUID.randomUUID().toString().replace("-", "")
+        val sig = hmacV2Hex(secret, upperMethod, pathWithQuery, ts, nonce, signedBody)
+        val reqBuilder = Request.Builder().url(url)
             .header("X-Nexus-Timestamp", ts.toString())
-            .header("X-Nexus-Signature", hmacHex(secret, ts, rawBody.orEmpty()))
-        if (method == "POST") b1.post((rawBody ?: "{}").toRequestBody(media)) else b1.get()
-        val r1 = http.newCall(b1.build()).awaitCancellable()
-        if (r1.code != 401 && r1.code != 403) return r1
-        r1.close()
+            .header("X-Nexus-Nonce", nonce)
+            .header("X-Nexus-Signature", sig)
+        if (upperMethod == "POST") {
+            reqBuilder.post(signedBody.toRequestBody(media))
+        } else {
+            reqBuilder.get()
+        }
+        // WO-7.1: Fail-closed — never fall back to sending raw DEVICE_HMAC_SECRET as Bearer token
+        return http.newCall(reqBuilder.build()).awaitCancellable()
+    }
 
-        val b2 = Request.Builder().url(url)
-            .header("X-Biolab-Token", secret)
-            .header("Authorization", "Bearer $secret")
-        if (method == "POST") b2.post((rawBody ?: "{}").toRequestBody(media)) else b2.get()
-        return http.newCall(b2.build()).awaitCancellable()
+    private suspend fun fetchSingleUseWsTicket(cleanBase: String, secret: String): String? {
+        return try {
+            val resp = executeAuthedCallAsync("$cleanBase/v1/ws-ticket", secret, "POST", "{}")
+            resp.use {
+                if (!it.isSuccessful) return null
+                val bodyTxt = it.body?.string().orEmpty()
+                val json = JSONObject(bodyTxt)
+                json.optString("ticket").takeIf { t -> t.isNotBlank() }
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** Downloads an R2 Vault Document / PDF directly into MediaStore.Downloads/NexusSynapse in 1 tap. */
@@ -916,11 +963,12 @@ class SynapseCloudClient(private val context: Context) {
         allowCode: Boolean,
         onStreamDelta: (String) -> Unit,
         onStreamSentence: ((String, Int) -> Unit)?
-    ): SynapseAskResult? = suspendCancellableCoroutine { cont ->
+    ): SynapseAskResult? {
+        val ticket = fetchSingleUseWsTicket(cleanBase, secret) ?: return null
+        val encTicket = URLEncoder.encode(ticket, "UTF-8")
+        return suspendCancellableCoroutine { cont ->
         val ts = System.currentTimeMillis()
-        val sig = hmacHex(secret, ts, "")
-        val encTok = URLEncoder.encode(secret, "UTF-8")
-        val wsUrl = cleanBase.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/v1/biolab-live?ts=$ts&sig=$sig&token=$encTok"
+        val wsUrl = cleanBase.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/v1/biolab-live?ticket=$encTicket"
         val turnId = "nx_" + ts
         val rawBuf = StringBuilder()
         var nonShrinkingDisplay = ""
@@ -1016,6 +1064,7 @@ class SynapseCloudClient(private val context: Context) {
         cont.invokeOnCancellation {
             if (activeWs === ws) activeWs = null
             ws.close(1000, "cancelled")
+        }
         }
     }
 
