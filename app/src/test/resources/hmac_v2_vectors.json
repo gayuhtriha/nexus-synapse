@@ -1,0 +1,52 @@
+{
+  "version": "2",
+  "secret": "test-vector-only-hmac-v2-secret-0000",
+  "nowMs": 1797600003500,
+  "maxSkewMs": 300000,
+  "vectors": [
+    {
+      "id": "get_with_query",
+      "method": "GET",
+      "pathWithQuery": "/v1/wiki-graph?limit=10&cluster=biolab",
+      "timestamp": "1797600000000",
+      "nonce": "nonce-get-0001-abcd",
+      "rawBody": "",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical": "v2\nGET\n/v1/wiki-graph?limit=10&cluster=biolab\n1797600000000\nnonce-get-0001-abcd\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "bc554e03ba03516d5953d06749772df10a5fc92065bc8bca03a28111a6e9ef59"
+    },
+    {
+      "id": "post_empty_body",
+      "method": "POST",
+      "pathWithQuery": "/v1/ws-ticket",
+      "timestamp": "1797600001000",
+      "nonce": "nonce-post-empty-0002",
+      "rawBody": "",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical": "v2\nPOST\n/v1/ws-ticket\n1797600001000\nnonce-post-empty-0002\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "56d539721b859f7369edfd3ec5b08adc6608df96e4e269918255e75c083ea192"
+    },
+    {
+      "id": "post_json_empty_object",
+      "method": "POST",
+      "pathWithQuery": "/v1/ws-ticket",
+      "timestamp": "1797600002000",
+      "nonce": "nonce-post-obj-0003",
+      "rawBody": "{}",
+      "bodySha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "canonical": "v2\nPOST\n/v1/ws-ticket\n1797600002000\nnonce-post-obj-0003\n44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "signature": "6ef2ded386b614ee659d373f458a166c240cbc69015f2dfe4162fb12028abad6"
+    },
+    {
+      "id": "post_json_payload",
+      "method": "POST",
+      "pathWithQuery": "/v1/execute-action",
+      "timestamp": "1797600003000",
+      "nonce": "nonce-post-json-0004",
+      "rawBody": "{\"action\":\"SAVE_HABIT\",\"text\":\"Tidur sebelum 23:00 WIB\"}",
+      "bodySha256": "b13e72d42968ab72ad6af8a9cd9b3370d10310ab3bc79150dd509e6f60b23884",
+      "canonical": "v2\nPOST\n/v1/execute-action\n1797600003000\nnonce-post-json-0004\nb13e72d42968ab72ad6af8a9cd9b3370d10310ab3bc79150dd509e6f60b23884",
+      "signature": "c2f8668a591c0e042719cb4d989b34a38064adc99d85b584bfa56dcbd6105d20"
+    }
+  ]
+}

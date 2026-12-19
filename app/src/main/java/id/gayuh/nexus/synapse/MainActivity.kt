@@ -129,8 +129,9 @@ class MainActivity : ComponentActivity() {
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
-        } catch (_: Exception) {
-            getSharedPreferences("nexus_synapse_store", MODE_PRIVATE)
+        } catch (e: Exception) {
+            // B9 Fail-Closed: refuse plaintext SharedPreferences fallback for credentials
+            throw SecurityException("EncryptedSharedPreferences unavailable; refusing insecure plaintext storage", e)
         }
 
         voice = SynapseDualNeuralVoiceEngine(

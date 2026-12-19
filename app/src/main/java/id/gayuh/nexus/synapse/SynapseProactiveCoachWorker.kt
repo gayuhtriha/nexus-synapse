@@ -94,8 +94,9 @@ class SynapseProactiveCoachWorker(
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
-        } catch (_: Exception) {
-            ctx.getSharedPreferences("nexus_synapse_store", Context.MODE_PRIVATE)
+        } catch (e: Exception) {
+            // B9 Fail-Closed: refuse plaintext SharedPreferences fallback for credentials
+            throw SecurityException("EncryptedSharedPreferences unavailable; refusing insecure plaintext storage", e)
         }
 
         fun ensureChannel(context: Context) {
