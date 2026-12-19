@@ -762,15 +762,21 @@ class SynapseCloudClient(private val context: Context) {
                     val lo = layers.optJSONObject(i)
                     if (lo?.optString("type") == "DEEP_ACCORDION") deepMd = lo.optString("markdown")
                 }
-                val leadUsed = friendlyModel(finalCard.optString("lead_model", "gpt-6-luna"))
-                val criticUsed = friendlyModel(finalCard.optString("critic_model", "claude-haiku-5-5"))
+                val leadRaw = finalCard.optString("lead_model", "").trim().takeIf { it.isNotBlank() && it != "null" }
+                val criticRaw = finalCard.optString("critic_model", "").trim().takeIf { it.isNotBlank() && it != "null" }
+                val councilLabel = when {
+                    leadRaw != null && criticRaw != null -> "Sidang ${friendlyModel(leadRaw)} × ${friendlyModel(criticRaw)}"
+                    leadRaw != null -> "Sidang ${friendlyModel(leadRaw)}"
+                    criticRaw != null -> "Sidang ${friendlyModel(criticRaw)}"
+                    else -> "Sidang 3-Cortex"
+                }
                 val lat = finalCard.optLong("latency_ms", 0L).let { if (it > 0) " · ${it} ms" else "" }
                 val memBadge = if (incognito) "" else formatMemoryBadge(finalCard.optBoolean("memory_saved", false), finalCard.optJSONArray("memory_ops"))
                 val artArrStr = finalCard.optJSONArray("artifacts")?.toString().orEmpty()
                 val combined = listOf(head, bul, deepMd).filter { it.isNotBlank() }.joinToString("\n\n")
                 return@withContext SynapseAskResult(
                     answer = SynapseAiCleaner.cleanOutput(combined, allowCode, false),
-                    meta = "Sidang $leadUsed × $criticUsed$lat",
+                    meta = "$councilLabel$lat",
                     memoryBadge = memBadge,
                     artifactsJson = artArrStr
                 )
