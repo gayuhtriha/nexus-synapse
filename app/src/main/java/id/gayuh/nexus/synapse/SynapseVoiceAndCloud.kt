@@ -510,12 +510,6 @@ class SynapseCloudClient(private val context: Context) {
         }
     }
 
-    private fun hmacHex(secret: String, ts: Long, rawBody: String): String {
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
-        return mac.doFinal("$ts.$rawBody".toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-    }
-
     private suspend fun Call.awaitCancellable(): Response = suspendCancellableCoroutine { cont ->
         cont.invokeOnCancellation { runCatching { cancel() } }
         enqueue(object : Callback {
@@ -756,12 +750,7 @@ class SynapseCloudClient(private val context: Context) {
                 val head = surf?.optString("headline").orEmpty()
                 val arr = surf?.optJSONArray("bullets") ?: JSONArray()
                 val bul = (0 until arr.length()).joinToString("\n") { "- " + arr.optString(it) }
-                val layers = finalCard.optJSONArray("deep_layers") ?: JSONArray()
-                var deepMd = ""
-                for (i in 0 until layers.length()) {
-                    val lo = layers.optJSONObject(i)
-                    if (lo?.optString("type") == "DEEP_ACCORDION") deepMd = lo.optString("markdown")
-                }
+                val deepMd = extractFirstDeepAccordionMarkdown(finalCard.optJSONArray("deep_layers"))
                 val leadRaw = finalCard.optString("lead_model", "").trim().takeIf { it.isNotBlank() && it != "null" }
                 val criticRaw = finalCard.optString("critic_model", "").trim().takeIf { it.isNotBlank() && it != "null" }
                 val councilLabel = when {
@@ -1310,4 +1299,15 @@ class SynapseCloudClient(private val context: Context) {
             }
         }.getOrElse { "Gagal konsolidasi: ${it.message}" }
     }
+}
+
+internal fun extractFirstDeepAccordionMarkdown(layers: JSONArray?): String {
+    if (layers == null) return ""
+    for (i in 0 until layers.length()) {
+        val lo = layers.optJSONObject(i)
+        if (lo?.optString("type") == "DEEP_ACCORDION") {
+            return lo.optString("markdown")
+        }
+    }
+    return ""
 }
