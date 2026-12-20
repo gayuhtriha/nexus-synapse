@@ -86,6 +86,7 @@ internal fun SynapseSettingsStudioOverlay(
     proactivePushEnabled: Boolean,
     onProactivePushEnabledChange: (Boolean) -> Unit,
     onRequestNotifPermission: () -> Unit,
+    onOpenNotificationRules: () -> Unit = {},
     onShowToast: (String) -> Unit
 ) {
     if (!showSettings) return
@@ -486,16 +487,28 @@ internal fun SynapseSettingsStudioOverlay(
                     }
                 )
             }
-            OutlinedButton(
-                modifier = Modifier.height(SynapseSpaceTokens.minTouch),
-                onClick = {
-                    onRequestNotifPermission()
-                    prefs.edit().putString("base_url", baseUrl.trim()).putString("hmac_secret", secret.trim()).apply()
-                    SynapseProactiveCoachWorker.triggerImmediateCoachTest(context)
-                    onShowToast("Mengirim uji notifikasi fokus...")
-                }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Kirim uji notifikasi sekarang", style = SynapseTypeTokens.Label)
+                Button(
+                    modifier = Modifier.weight(1f).height(SynapseSpaceTokens.minTouch),
+                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent),
+                    onClick = onOpenNotificationRules
+                ) {
+                    Text("Kelola Aturan Notifikasi", style = SynapseTypeTokens.LabelStrong)
+                }
+                OutlinedButton(
+                    modifier = Modifier.height(SynapseSpaceTokens.minTouch),
+                    onClick = {
+                        onRequestNotifPermission()
+                        prefs.edit().putString("base_url", baseUrl.trim()).putString("hmac_secret", secret.trim()).apply()
+                        SynapseProactiveCoachWorker.triggerImmediateCoachTest(context)
+                        onShowToast("Mengirim uji notifikasi fokus...")
+                    }
+                ) {
+                    Text("Uji Fokus", style = SynapseTypeTokens.Label)
+                }
             }
         }
     }

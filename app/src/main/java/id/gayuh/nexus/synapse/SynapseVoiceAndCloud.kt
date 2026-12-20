@@ -37,7 +37,10 @@ import kotlin.coroutines.resumeWithException
 data class SynapseAttachment(
     val displayName: String,
     val inlineText: String?,
-    val r2Key: String?
+    val r2Key: String?,
+    val fileTypeBadge: String = "",
+    val sizeBytes: Long = 0L,
+    val isTruncated: Boolean = false
 )
 
 @Immutable
@@ -367,7 +370,7 @@ object SynapsePdfExporter {
 
 class SynapseCloudClient(private val context: Context) {
     companion object {
-        private const val MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
+        private const val MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
         private val HABIT_META_RE = Regex("^(\\[PINNED]\\s*)?(?:\\[topik:([^\\]]+)]\\s*)?(?:\\[v(\\d+)]\\s*)?(.*)$", RegexOption.IGNORE_CASE)
 
         /** Client-side Retired-Model Firewall: guarantees zero legacy retired model IDs ever leave the device. */
@@ -640,7 +643,7 @@ class SynapseCloudClient(private val context: Context) {
                 if (sIdx >= 0 && !c.isNull(sIdx)) declaredSize = c.getLong(sIdx)
             }
         }
-        require(declaredSize <= MAX_ATTACHMENT_BYTES) { "Ukuran lampiran melebihi batas aman 15 MB." }
+        require(declaredSize <= MAX_ATTACHMENT_BYTES) { "Ukuran lampiran melebihi batas aman 10 MB." }
 
         val dir = File(context.cacheDir, "synapse_intake").apply { mkdirs() }
         val safeFile = File(dir, "${System.currentTimeMillis()}_${name.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
@@ -655,7 +658,7 @@ class SynapseCloudClient(private val context: Context) {
                         if (r == -1) break
                         totalRead += r
                         if (totalRead > MAX_ATTACHMENT_BYTES) {
-                            throw IllegalArgumentException("Ukuran lampiran melebihi batas aman 15 MB.")
+                            throw IllegalArgumentException("Ukuran lampiran melebihi batas aman 10 MB.")
                         }
                         out.write(buf, 0, r)
                     }
@@ -667,19 +670,34 @@ class SynapseCloudClient(private val context: Context) {
         }
 
         val bytes = safeFile.readBytes()
-        val isText = mime.startsWith("text/") || Regex("(?i)\\.(txt|md|json|csv|kt|py|ts|js|sql|html|css|xml|yaml|yml|log)$").containsMatchIn(name)
-        if (isText && bytes.size <= 300_000) {
-            return@withContext SynapseAttachment(name, bytes.toString(Charsets.UTF_8).take(14000), null)
+        val extracted = SynapseDocumentExtractor.extractFromBytes(name, mime, bytes)
+        if (!extracted.needsBinaryUpload && extracted.extractedText.isNotBlank()) {
+            return@withContext SynapseAttachment(
+                displayName = extracted.displayName,
+                inlineText = extracted.extractedText,
+                r2Key = null,
+                fileTypeBadge = extracted.badge,
+                sizeBytes = extracted.sizeBytes,
+                isTruncated = extracted.isTruncated
+            )
         }
         if (secret.isBlank()) {
-            return@withContext SynapseAttachment(name, "[Berkas $name (${bytes.size / 1024} KB)]", null)
+            return@withContext SynapseAttachment(
+                displayName = extracted.displayName,
+                inlineText = extracted.extractedText.ifBlank { "[Berkas ${extracted.displayName} (${SynapseDocumentExtractor.formatSizeHuman(extracted.sizeBytes)})]" },
+                r2Key = null,
+                fileTypeBadge = extracted.badge,
+                sizeBytes = extracted.sizeBytes,
+                isTruncated = extracted.isTruncated
+            )
         }
 
         ioScope.ensureActive()
         val cleanBase = baseUrl.trim().trimEnd('/')
+        val uploadMime = extracted.safePresignMime
         val preBody = JSONObject().apply {
-            put("fileName", name)
-            put("mimeType", mime)
+            put("fileName", extracted.displayName)
+            put("mimeType", uploadMime)
             put("sizeBytes", bytes.size)
         }.toString()
 
@@ -689,11 +707,27 @@ class SynapseCloudClient(private val context: Context) {
         val uploadUrl = preObj?.optString("uploadUrl").orEmpty()
         val r2Key = preObj?.optString("r2Key").orEmpty()
         if (uploadUrl.isNotBlank() && r2Key.isNotBlank()) {
-            val putReq = Request.Builder().url(uploadUrl).put(bytes.toRequestBody(mime.toMediaType())).build()
+            val putReq = Request.Builder().url(uploadUrl).put(bytes.toRequestBody(uploadMime.toMediaType())).build()
             val ok = http.newCall(putReq).awaitCancellable().use { it.isSuccessful }
-            if (ok) return@withContext SynapseAttachment(name, null, r2Key)
+            if (ok) {
+                return@withContext SynapseAttachment(
+                    displayName = extracted.displayName,
+                    inlineText = extracted.extractedText.ifBlank { null },
+                    r2Key = r2Key,
+                    fileTypeBadge = extracted.badge,
+                    sizeBytes = extracted.sizeBytes,
+                    isTruncated = extracted.isTruncated
+                )
+            }
         }
-        SynapseAttachment(name, "[Lampiran $name (${bytes.size / 1024} KB)]", null)
+        SynapseAttachment(
+            displayName = extracted.displayName,
+            inlineText = extracted.extractedText.ifBlank { "[Lampiran ${extracted.displayName} (${SynapseDocumentExtractor.formatSizeHuman(extracted.sizeBytes)})]" },
+            r2Key = null,
+            fileTypeBadge = extracted.badge,
+            sizeBytes = extracted.sizeBytes,
+            isTruncated = extracted.isTruncated
+        )
     }
 
     suspend fun streamOrAsk3Cortex(

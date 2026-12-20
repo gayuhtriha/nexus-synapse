@@ -53,7 +53,8 @@ enum class SynapseGlyph {
     ALARM,
     TIMER,
     CALENDAR,
-    REPAIR_WRENCH
+    REPAIR_WRENCH,
+    PAPERCLIP
 }
 
 @Composable
@@ -448,5 +449,18 @@ internal fun buildStudioImageVector(glyph: SynapseGlyph, filled: Boolean = false
         lineTo(15.2f, 11.8f)
         lineTo(12.2f, 8.8f)
         close()
+    }
+    SynapseGlyph.PAPERCLIP -> studioIcon("paperclip") {
+        moveTo(18.5f, 11.5f)
+        lineTo(10.5f, 19.5f)
+        curveTo(8.5f, 21.5f, 5.2f, 21.5f, 3.2f, 19.5f)
+        curveTo(1.2f, 17.5f, 1.2f, 14.2f, 3.2f, 12.2f)
+        lineTo(13.2f, 2.2f)
+        curveTo(14.5f, 0.9f, 16.7f, 0.9f, 18.0f, 2.2f)
+        curveTo(19.3f, 3.5f, 19.3f, 5.7f, 18.0f, 7.0f)
+        lineTo(8.2f, 16.8f)
+        curveTo(7.5f, 17.5f, 6.4f, 17.5f, 5.7f, 16.8f)
+        curveTo(5.0f, 16.1f, 5.0f, 15.0f, 5.7f, 14.3f)
+        lineTo(14.0f, 6.0f)
     }
 }

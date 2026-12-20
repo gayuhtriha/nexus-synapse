@@ -101,6 +101,9 @@ internal fun NexusSynapseOverlaysHost(
     onOnnxDownloadStatusChange: (String) -> Unit,
     proactivePushEnabled: Boolean,
     onProactivePushEnabledChange: (Boolean) -> Unit,
+    showNotificationRules: Boolean = false,
+    onOpenNotificationRules: () -> Unit = {},
+    onCloseNotificationRules: () -> Unit = {},
     onRequestNotifPermission: () -> Unit,
     onShowToast: (String) -> Unit
 ) {
@@ -301,6 +304,17 @@ internal fun NexusSynapseOverlaysHost(
         proactivePushEnabled = proactivePushEnabled,
         onProactivePushEnabledChange = onProactivePushEnabledChange,
         onRequestNotifPermission = onRequestNotifPermission,
+        onOpenNotificationRules = onOpenNotificationRules,
         onShowToast = onShowToast
     )
+
+    if (showNotificationRules) {
+        SynapseNotificationRulesOverlay(
+            pal = pal,
+            prefs = prefs,
+            onClose = onCloseNotificationRules,
+            onRequestNotifPermission = onRequestNotifPermission,
+            onShowToast = onShowToast
+        )
+    }
 }
