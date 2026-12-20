@@ -29,7 +29,11 @@ class SynapseProactiveCoachWorker(
         val enabled = prefs.getBoolean("proactive_push_enabled", true)
         if (!enabled && !forceTest) return@withContext Result.success()
 
-        val baseUrl = prefs.getString("base_url", "https://tricore-nexus.pages.dev") ?: "https://tricore-nexus.pages.dev"
+        val rawBase = prefs.getString("base_url", PRODUCTION_NEXUS_URL)
+        val baseUrl = normalizeProductionNexusUrl(rawBase)
+        if (rawBase != null && rawBase.trim().trimEnd('/') != baseUrl) {
+            prefs.edit().putString("base_url", baseUrl).apply()
+        }
         val secret = prefs.getString("hmac_secret", "").orEmpty().trim()
         if (secret.isBlank()) return@withContext Result.success()
 

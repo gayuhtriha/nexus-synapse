@@ -35,4 +35,21 @@ class CardHygieneAndQaTest {
         assertTrue(cleaned.contains("Poin Eksekutif Lanjutan"))
         assertTrue(cleaned.contains("Poin 1 utuh sampai titik."))
     }
+
+    @Test
+    fun normalizeProductionNexusUrlMigratesPreviewSubdomains() {
+        assertEquals(
+            PRODUCTION_NEXUS_URL,
+            normalizeProductionNexusUrl("https://refactor-gelombang-h-nexus-s.tricore-nexus.pages.dev/")
+        )
+        assertEquals(PRODUCTION_NEXUS_URL, normalizeProductionNexusUrl(""))
+        assertEquals(PRODUCTION_NEXUS_URL, normalizeProductionNexusUrl("https://tricore-nexus.pages.dev"))
+    }
+
+    @Test
+    fun sanitizeZipEntryPathBlocksTraversalAndBackslashes() {
+        assertEquals("etc/passwd", sanitizeZipEntryPath("../../etc/passwd"))
+        assertEquals("notes/daily.md", sanitizeZipEntryPath("\\notes\\./daily.md"))
+        assertEquals("", sanitizeZipEntryPath("/../.."))
+    }
 }

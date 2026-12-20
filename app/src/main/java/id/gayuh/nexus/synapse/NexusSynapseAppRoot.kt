@@ -49,7 +49,14 @@ fun NexusSynapseLiquidPearlApp(
     val scope = rememberCoroutineScope()
 
     var isDaylightTheme by rememberSaveable { mutableStateOf(prefs.getBoolean("daylight_pearl_v12", false)) }
-    var baseUrl by rememberSaveable { mutableStateOf(prefs.getString("base_url", "https://tricore-nexus.pages.dev") ?: "https://tricore-nexus.pages.dev") }
+    var baseUrl by rememberSaveable {
+        val rawSaved = prefs.getString("base_url", PRODUCTION_NEXUS_URL)
+        val normalized = normalizeProductionNexusUrl(rawSaved)
+        if (rawSaved != null && rawSaved.trim().trimEnd('/') != normalized) {
+            prefs.edit().putString("base_url", normalized).apply()
+        }
+        mutableStateOf(normalized)
+    }
     var secret by rememberSaveable { mutableStateOf(prefs.getString("hmac_secret", "") ?: "") }
     var selectedModel by rememberSaveable { mutableStateOf("auto") }
     var selectedGemIdx by rememberSaveable { mutableIntStateOf(0) }

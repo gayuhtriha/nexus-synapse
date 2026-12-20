@@ -1311,3 +1311,21 @@ internal fun extractFirstDeepAccordionMarkdown(layers: JSONArray?): String {
     }
     return ""
 }
+
+internal const val PRODUCTION_NEXUS_URL = "https://tricore-nexus.pages.dev"
+
+internal fun normalizeProductionNexusUrl(raw: String?): String {
+    val cleaned = raw?.trim()?.trimEnd('/').orEmpty()
+    if (cleaned.isBlank()) return PRODUCTION_NEXUS_URL
+    return try {
+        val uri = java.net.URI(cleaned)
+        val host = uri.host?.lowercase().orEmpty()
+        if (host.endsWith(".tricore-nexus.pages.dev") && host != "tricore-nexus.pages.dev") {
+            PRODUCTION_NEXUS_URL
+        } else {
+            cleaned
+        }
+    } catch (_: Exception) {
+        PRODUCTION_NEXUS_URL
+    }
+}
