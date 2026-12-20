@@ -203,7 +203,9 @@ object SynapseWikiGraphParser {
     suspend fun exportObsidianVaultZip(context: Context, graph: WikiGraphPayloadUi): Result<Pair<String, Uri>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("Asia/Jakarta")
+                }.format(Date())
                 val zipName = "Nexus_Obsidian_Wiki_$stamp.zip"
                 val resolver = context.contentResolver
                 val values = ContentValues().apply {
@@ -217,8 +219,9 @@ object SynapseWikiGraphParser {
 
                 val writtenPaths = HashSet<String>()
                 fun writeEntry(zos: ZipOutputStream, entryPath: String, text: String) {
-                    if (entryPath.isBlank() || text.isBlank() || !writtenPaths.add(entryPath)) return
-                    val entry = ZipEntry(entryPath)
+                    val safePath = sanitizeZipEntryPath(entryPath)
+                    if (safePath.isBlank() || text.isBlank() || !writtenPaths.add(safePath)) return
+                    val entry = ZipEntry(safePath)
                     zos.putNextEntry(entry)
                     zos.write(text.toByteArray(Charsets.UTF_8))
                     zos.closeEntry()
@@ -1152,4 +1155,10 @@ fun KnowledgeConstellation60FpsTab(
             }
         )
     }
+}
+
+internal fun sanitizeZipEntryPath(rawPath: String): String {
+    val norm = rawPath.replace('\\', '/').trim().trimStart('/')
+    val parts = norm.split('/').filter { it.isNotBlank() && it != "." && it != ".." }
+    return parts.joinToString("/")
 }

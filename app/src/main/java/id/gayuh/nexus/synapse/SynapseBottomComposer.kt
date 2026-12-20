@@ -49,6 +49,7 @@ internal fun SynapseBottomToolsAndComposer(
     isSending: Boolean,
     onPickImage: () -> Unit,
     onPickAnyFile: () -> Unit,
+    onPickDocument: () -> Unit = onPickAnyFile,
     onOpenConstellation: () -> Unit,
     onStartListening: () -> Unit,
     onSendCurrentInput: () -> Unit,
@@ -145,22 +146,61 @@ internal fun SynapseBottomToolsAndComposer(
                 )
             }
         } else if (pendingAttachment != null) {
+            val badgeLabel = pendingAttachment.fileTypeBadge.ifBlank {
+                SynapseDocumentExtractor.resolveBadge(pendingAttachment.displayName, null)
+            }
+            val sizeLabel = if (pendingAttachment.sizeBytes > 0L) {
+                SynapseDocumentExtractor.formatSizeHuman(pendingAttachment.sizeBytes)
+            } else ""
+            val metaLine = buildString {
+                if (sizeLabel.isNotBlank()) append(sizeLabel)
+                if (pendingAttachment.isTruncated) {
+                    if (isNotEmpty()) append(" · ")
+                    append("dipotong otomatis")
+                }
+                if (!pendingAttachment.r2Key.isNullOrBlank()) {
+                    if (isNotEmpty()) append(" · ")
+                    append("R2")
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .calmWellSurface(pal = pal, shape = RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = pendingAttachment.displayName,
-                    color = pal.accent,
-                    style = SynapseTypeTokens.LabelStrong,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(pal.accent.copy(alpha = 0.14f))
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        color = pal.accent,
+                        style = SynapseTypeTokens.MetaStrong
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = pendingAttachment.displayName,
+                        color = pal.ink1,
+                        style = SynapseTypeTokens.LabelStrong,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (metaLine.isNotBlank()) {
+                        Text(
+                            text = metaLine,
+                            color = pal.ink2,
+                            style = SynapseTypeTokens.Meta,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .size(32.dp)
@@ -239,6 +279,21 @@ internal fun SynapseBottomToolsAndComposer(
                         glyph = if (showPlusSheet) SynapseGlyph.CLOSE else SynapseGlyph.PLUS,
                         tint = pal.ink1,
                         size = 20.dp
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(SynapseSpaceTokens.minTouch)
+                        .clip(CircleShape)
+                        .background(pal.bgSubtle)
+                        .clickable { onPickDocument() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    SynapseVectorIcon(
+                        glyph = SynapseGlyph.PAPERCLIP,
+                        tint = pal.ink1,
+                        size = 18.dp
                     )
                 }
 

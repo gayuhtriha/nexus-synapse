@@ -49,7 +49,14 @@ fun NexusSynapseLiquidPearlApp(
     val scope = rememberCoroutineScope()
 
     var isDaylightTheme by rememberSaveable { mutableStateOf(prefs.getBoolean("daylight_pearl_v12", false)) }
-    var baseUrl by rememberSaveable { mutableStateOf(prefs.getString("base_url", "https://tricore-nexus.pages.dev") ?: "https://tricore-nexus.pages.dev") }
+    var baseUrl by rememberSaveable {
+        val rawSaved = prefs.getString("base_url", PRODUCTION_NEXUS_URL)
+        val normalized = normalizeProductionNexusUrl(rawSaved)
+        if (rawSaved != null && rawSaved.trim().trimEnd('/') != normalized) {
+            prefs.edit().putString("base_url", normalized).apply()
+        }
+        mutableStateOf(normalized)
+    }
     var secret by rememberSaveable { mutableStateOf(prefs.getString("hmac_secret", "") ?: "") }
     var selectedModel by rememberSaveable { mutableStateOf("auto") }
     var selectedGemIdx by rememberSaveable { mutableIntStateOf(0) }
@@ -72,6 +79,7 @@ fun NexusSynapseLiquidPearlApp(
     var showModelMenu by remember { mutableStateOf(false) }
     var showPlusSheet by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(secret.isBlank()) }
+    var showNotificationRules by rememberSaveable { mutableStateOf(false) }
     var showMemoryExplorer by rememberSaveable { mutableStateOf(false) }
     var vaultInitialTab by rememberSaveable { mutableIntStateOf(0) }
     var showLiveOverlay by rememberSaveable { mutableStateOf(false) }
@@ -163,13 +171,14 @@ fun NexusSynapseLiquidPearlApp(
 
     // Native Android Predictive Back & Edge-Swipe Back Hierarchy
     val canInterceptBack = pinDialogDraft != null || canvasPreview != null || showLiveOverlay ||
-        showSettings || showMemoryExplorer || showPlusSheet || drawerState.isOpen || isInActiveChat
+        showNotificationRules || showSettings || showMemoryExplorer || showPlusSheet || drawerState.isOpen || isInActiveChat
 
     BackHandler(enabled = canInterceptBack) {
         when {
             pinDialogDraft != null -> pinDialogDraft = null
             canvasPreview != null -> canvasPreview = null
             showLiveOverlay -> { voiceEngine?.stopAll(); showLiveOverlay = false }
+            showNotificationRules -> showNotificationRules = false
             showSettings -> showSettings = false
             showMemoryExplorer -> showMemoryExplorer = false
             showPlusSheet -> showPlusSheet = false
@@ -227,7 +236,10 @@ fun NexusSynapseLiquidPearlApp(
         val useModel = SynapseCloudClient.sanitizeClientModelId(overrideModel ?: selectedModel)
         val att = pendingAttachment
         pendingAttachment = null
-        val enrichedQ = if (att?.inlineText != null) "[Lampiran ${att.displayName}]:\n${att.inlineText}\n\nPertanyaan: $q" else q
+        val enrichedQ = if (att?.inlineText != null) {
+            val header = SynapseDocumentExtractor.buildPromptHeader(att.displayName, att.sizeBytes, att.isTruncated)
+            "$header\n${att.inlineText}\n\nPertanyaan: $q"
+        } else q
         val detectedInQ = SynapseClientLinkPrefetcher.detectUrlsInText(q)
 
         val curTh = threads.firstOrNull { it.id == activeThreadId } ?: threads.first()
@@ -290,6 +302,9 @@ fun NexusSynapseLiquidPearlApp(
     val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) { showPlusSheet = false; startAttachmentUpload(uri) }
     }
+    val docPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) { showPlusSheet = false; startAttachmentUpload(uri) }
+    }
 
     SideEffect {
         bindVoiceReceiver { payload ->
@@ -310,7 +325,7 @@ fun NexusSynapseLiquidPearlApp(
         downloadAndOpenR2VaultFileCoroutine(context, scope, cloud, baseUrl, secret, art) { showToast(it) }
     }
 
-    val noOverlayActive = !showLiveOverlay && !showMemoryExplorer && !showSettings && canvasPreview == null
+    val noOverlayActive = !showLiveOverlay && !showMemoryExplorer && !showSettings && !showNotificationRules && canvasPreview == null
     val statusTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -434,7 +449,8 @@ fun NexusSynapseLiquidPearlApp(
                         },
                         voiceState = voiceState, isSending = isSending,
                         onPickImage = { filePickerLauncher.launch("image/*") },
-                        onPickAnyFile = { filePickerLauncher.launch("*/*") },
+                        onPickAnyFile = { docPickerLauncher.launch(SynapseDocumentExtractor.SUPPORTED_MIME_TYPES) },
+                        onPickDocument = { docPickerLauncher.launch(SynapseDocumentExtractor.SUPPORTED_MIME_TYPES) },
                         onOpenConstellation = { vaultInitialTab = 0; showMemoryExplorer = true; refreshVaultExplorer() },
                         onStartListening = onStartListening,
                         onSendCurrentInput = {
@@ -478,6 +494,9 @@ fun NexusSynapseLiquidPearlApp(
                     onOnnxDownloadPctChange = { onnxDownloadPct = it }, onnxDownloadStatus = onnxDownloadStatus,
                     onOnnxDownloadStatusChange = { onnxDownloadStatus = it }, proactivePushEnabled = proactivePushEnabled,
                     onProactivePushEnabledChange = { proactivePushEnabled = it },
+                    showNotificationRules = showNotificationRules,
+                    onOpenNotificationRules = { showNotificationRules = true },
+                    onCloseNotificationRules = { showNotificationRules = false },
                     onRequestNotifPermission = onRequestNotifPermission, onShowToast = { showToast(it) }
                 )
             }

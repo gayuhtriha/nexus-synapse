@@ -158,6 +158,8 @@ class MainActivity : ComponentActivity() {
         val proactiveEnabled = prefs.getBoolean("proactive_push_enabled", true)
         SynapseProactiveCoachWorker.ensureChannel(this)
         SynapseProactiveCoachWorker.scheduleAutonomousCoach(this, proactiveEnabled)
+        val hasEnabledRules = SynapseNotificationRulesEngine.loadRules(prefs).any { it.enabled }
+        SynapseProactiveCoachWorker.scheduleRulesPolling(this, hasEnabledRules)
         if (proactiveEnabled && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {

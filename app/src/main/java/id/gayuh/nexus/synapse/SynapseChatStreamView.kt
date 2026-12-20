@@ -113,11 +113,49 @@ internal fun SynapseChatViewportContent(
                                     )
                                     .padding(horizontal = 16.dp, vertical = 12.dp)
                             ) {
-                                Text(
-                                    text = turn.text.trim(),
-                                    color = pal.ink1,
-                                    style = SynapseTypeTokens.Body
-                                )
+                                val rawUserTxt = turn.text.trim()
+                                val hasDocPrefix = rawUserTxt.startsWith("Lampiran: ") && rawUserTxt.contains("\n")
+                                if (hasDocPrefix) {
+                                    val firstLine = rawUserTxt.substringBefore("\n").removePrefix("Lampiran: ").trim()
+                                    val bodyTxt = rawUserTxt.substringAfter("\n").trim()
+                                    val docBadge = SynapseDocumentExtractor.resolveBadge(firstLine, null)
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(pal.bgCard)
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = docBadge,
+                                                color = pal.accent,
+                                                style = SynapseTypeTokens.MetaStrong
+                                            )
+                                            Text(
+                                                text = firstLine,
+                                                color = pal.ink2,
+                                                style = SynapseTypeTokens.Meta,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (bodyTxt.isNotBlank()) {
+                                            Text(
+                                                text = bodyTxt,
+                                                color = pal.ink1,
+                                                style = SynapseTypeTokens.Body
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = rawUserTxt,
+                                        color = pal.ink1,
+                                        style = SynapseTypeTokens.Body
+                                    )
+                                }
                             }
                             if (userLinks.isNotEmpty()) {
                                 Spacer(Modifier.height(4.dp))
